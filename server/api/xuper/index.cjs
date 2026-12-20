@@ -4,7 +4,8 @@ const { createRegistry, ID, SECTIONS } = require('../../providers/xuper/adapters
 const { validateUrl } = require('../../providers/xuper/safe-http.cjs');
 const defaultMediaRegistry = require('../media-registry.cjs');
 
-const ACTIONS = new Set(['bootstrap', 'catalog', 'detail', 'resolve', 'providers', 'refresh', 'guide']);
+const { createReference } = require('../../providers/xuper/reference.cjs');
+const ACTIONS = new Set(['reference', 'bootstrap', 'catalog', 'detail', 'resolve', 'providers', 'refresh', 'guide']);
 const SECTION_TYPES = { movies: 'movie', series: 'series', live: 'live', radio: 'radio', music: 'music' };
 const normalize = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const list = (value) => Array.isArray(value) ? value : [];
@@ -18,6 +19,7 @@ function createXuperApi(options = {}) {
   const refreshes = new Map();
   const secrets = providers.flatMap((provider) => provider.secrets || []);
   const now = options.now || Date.now;
+  const reference = options.reference || createReference(options.fetchText, now);
 
   function publicId(value) {
     const id = String(value || '');
@@ -151,6 +153,24 @@ function createXuperApi(options = {}) {
 
   function allItems(catalog) { return SECTIONS.flatMap((section) => list(catalog[section])); }
 
+  // The home shelves are built from a single page. A long movie list must not
+  // push every series or every other provider onto subsequent pages.
+  function homeOrder(items) {
+    const buckets = new Map();
+    for (const item of items) {
+      const key = item.providerId + ':' + item.type;
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(item);
+    }
+    const ordered = [];
+    let active = [...buckets.values()];
+    for (let i = 0; active.length; i++) {
+      active = active.filter(bucket => i < bucket.length);
+      for (const bucket of active) ordered.push(bucket[i]);
+    }
+    return ordered;
+  }
+
   async function selectedItem(input) {
     const providerId = boundedString(input.providerId, 48);
     const id = boundedString(input.id, 161);
@@ -206,6 +226,10 @@ function createXuperApi(options = {}) {
         while (limits.size > 4096) limits.delete(limits.keys().next().value);
       }
 
+      if (action === 'reference') {
+        try { return ok(res, await reference()); }
+        catch (_) { return fail(res, 503, 'No se pudo cargar la copia del catálogo. Vuelve a intentarlo en 30 segundos.', 'REFERENCE_UNAVAILABLE'); }
+      }
       if (action === 'bootstrap') return ok(res, { providers: providers.map(providerDto), capabilities: {
         sections: ['home', ...SECTIONS, 'kids', 'anime', 'videoteca'], profiles: 'device', favorites: 'device', history: 'device', playlists: 'device',
         providerAdministration: 'server_environment', epg: 'provider_json', downloads: false,
@@ -221,9 +245,16 @@ function createXuperApi(options = {}) {
         const previous = refreshes.get(id);
         if (previous !== undefined && timestamp - previous < 60000) return fail(res, 429, 'Espera un minuto antes de actualizar otra vez.', 'REFRESH_LIMIT');
         refreshes.set(id, timestamp);
-        try { await provider.load(true); }
-        catch (_) { return fail(res, 503, 'No se pudo conectar al proveedor. Verifica su configuración en el servidor.', 'PROVIDER_UNAVAILABLE'); }
-        return ok(res, { provider: providerDto(provider), providers: providers.map(providerDto) });
+        let refreshed;
+        try { refreshed = await provider.load(true); }
+        catch (error) {
+          if (error.message === 'PROVIDER_AUTH_FAILED') throw error;
+          return fail(res, 503, 'No se pudo conectar al proveedor. Verifica su configuración en el servidor.', 'PROVIDER_UNAVAILABLE');
+        }
+        const warning = ['partial', 'stale'].includes(provider.status) ? cleanText(provider.message, 400) : '';
+        const message = provider.format === 'xuper-http' && !warning ?
+          'El proveedor devolvió ' + list(refreshed.movies).length + ' películas y ' + list(refreshed.series).length + ' series.' : '';
+        return ok(res, { provider: providerDto(provider), providers: providers.map(providerDto), warning, message });
       }
       if (action === 'catalog') {
         const section = boundedString(input.section, 12, 'home');
@@ -231,20 +262,30 @@ function createXuperApi(options = {}) {
         const providerId = boundedString(input.provider, 48, 'all');
         if (providerId !== 'all' && !providers.some((entry) => entry.id === providerId)) throw new Error('INVALID_INPUT');
         const searchText = boundedString(input.q, 120);
-        const query = normalize(searchText);
+        const words = value => normalize(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+        const query = words(searchText);
+        const terms = query.split(' ');
+        const matchesTerms = text => terms.every(term => term.length > 2 ? text.includes(term) : (' ' + text + ' ').includes(' ' + term + ' '));
         const category = boundedString(input.category, 128, 'all');
         const country = boundedString(input.country, 64, 'all');
         const page = integer(input.page, 1, 1000000);
         const pageSize = integer(input.pageSize, 40, 100);
-        const selected = providers.filter((provider) => (providerId === 'all' || provider.id === providerId) && !['pending_verification', 'official_link'].includes(provider.status) &&
-          (section === 'videoteca' ? provider.id === 'internet_archive' :
+        const suppliesVod = (provider) => list(provider.sections).some((scope) => scope === 'movies' || scope === 'series');
+        const hasLibrarySources = section === 'videoteca' && providers.some((provider) =>
+          provider.configured && provider.id !== 'internet_archive' && suppliesVod(provider));
+        const selected = providers.filter((provider) => (providerId === 'all' || provider.id === providerId) &&
+          (provider.configured || provider.canReadSavedCatalog) &&
+          (section === 'videoteca' ?
+            (provider.configured && suppliesVod(provider) &&
+              (provider.id !== 'internet_archive' || providerId === 'internet_archive' || !hasLibrarySources)) :
             (provider.id !== 'internet_archive' || providerId !== 'all') &&
             (section !== 'home' || provider.includeOnHome !== false || providerId !== 'all') &&
-            (['home', 'kids', 'anime'].includes(section) ? (section === 'home' || list(provider.sections).some((scope) => scope === 'movies' || scope === 'series')) : list(provider.sections).includes(section))));
+            (['home', 'kids', 'anime'].includes(section) ? (section === 'home' || suppliesVod(provider)) : list(provider.sections).includes(section))));
         const loaded = await Promise.all(selected.map(async (provider) => {
           try {
             const catalog = await provider.load(false, { section, q: searchText, category, country, page, pageSize });
-            let pool = section === 'home' ? allItems(catalog) : list(catalog[section === 'videoteca' ? 'movies' : section]);
+            let pool = section === 'home' ? allItems(catalog) :
+              section === 'videoteca' ? list(catalog.movies).concat(list(catalog.series)) : list(catalog[section]);
             if (section === 'kids' || section === 'anime') {
               const matches = section === 'kids' ? /\b(?:infantil(?:es)?|kids|ninos|children|cartoons?|dibujos)\b/ : /\banime\b/;
               pool = list(catalog.movies).concat(list(catalog.series)).filter((item) => matches.test(normalize([item.category, item.groupTitle, item.genre].join(' '))));
@@ -252,20 +293,54 @@ function createXuperApi(options = {}) {
             return { provider, catalog, items: pool.filter((item) => item && publicId(item.id)).map((item) => card(item, provider)) };
           } catch (_) { return { provider, catalog: {}, items: [] }; }
         }));
-        let items = loaded.flatMap((result) => result.items);
-        if (query) items = items.filter((item) => normalize([item.title, item.synopsis, item.genre].join(' ')).includes(query));
+        // Keep results returned for translated titles by a remote search.
+        // Match local lists by words, including punctuation and year variants.
+        if (query) for (const result of loaded) {
+          if (result.catalog.searchApplied) continue;
+          result.items = result.items.filter(item => {
+            const text = words([item.title, item.synopsis, item.genre, item.year].join(' '));
+            return matchesTerms(text);
+          });
+        }
+        let items = loaded.flatMap(result => result.items);
         const categories = Array.from(new Set(items.map((item) => item.category).concat(loaded.flatMap((result) => list(result.catalog.categories).map((value) => cleanText(value, 128)))).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'es')).slice(0, 500);
         const countries = Array.from(new Set(items.map((item) => item.country).concat(loaded.flatMap((result) => list(result.catalog.countries).map((value) => cleanText(value, 64)))).filter(Boolean))).sort().slice(0, 300);
-        if (category && category !== 'all') items = items.filter((item) => normalize(item.category) === normalize(category));
-        if (country && country !== 'all') items = items.filter((item) => normalize(item.country) === normalize(country));
-        const pagination = loaded.length === 1 && loaded[0].catalog.pagination;
-        const total = pagination ? number(pagination.total, items.length) : items.length;
-        const warnings = loaded.filter((result) => result.provider.message || result.catalog.warning).map((result) => cleanText(result.provider.name, 100) + ': ' + cleanText(result.provider.message || result.catalog.warning, 400));
+        // Remote catalogs already supplied the requested page. Slicing them
+        // again when mixed with a local list used to drop all subsequent pages.
+        const inScope = item => (!category || category === 'all' || normalize(item.category) === normalize(category)) &&
+          (!country || country === 'all' || normalize(item.country) === normalize(country));
+        const remote = loaded.filter(result => result.catalog.pagination);
+        const local = loaded.filter(result => !result.catalog.pagination);
+        items = local.flatMap(result => result.items).filter(inScope);
+        const order = rows => {
+          if (!query) return section === 'home' ? homeOrder(rows) : rows;
+          const ranked = rows.map(item => {
+            const title = words(item.title);
+            return { item, rank: title === query ? 0 : title.startsWith(query) ? 1 :
+              matchesTerms(title) ? 2 : 3 };
+          });
+          return ranked.sort((a, b) => a.rank - b.rank).map(row => row.item);
+        };
+        const remoteItems = remote.flatMap(result => result.items).filter(inScope);
+        const localPage = order(items).slice((page - 1) * pageSize, page * pageSize);
+        const pageItems = remote.length ? order(localPage.concat(remoteItems)) : localPage;
+        const total = items.length + remote.reduce((sum, result) =>
+          sum + Math.max(result.items.length, number(result.catalog.pagination.total, 0)), 0);
+        const hasMore = page * pageSize < items.length || remote.some(result => result.catalog.pagination.hasMore);
+        const pagination = !items.length && remote.length === 1 && remote[0].catalog.pagination;
+        const warnings = loaded.filter((result) => (result.provider.configured || result.items.length) && (result.provider.message || result.catalog.warning)).map((result) => cleanText(result.provider.name, 100) + ': ' + cleanText(result.provider.message || result.catalog.warning, 400));
+        if (!total && !query && category === 'all' && country === 'all' && ['home', 'movies', 'series', 'videoteca'].includes(section)) {
+          const invalid = providers.find(p => p.id === 'provider_configuration');
+          if (invalid) warnings.unshift(cleanText(invalid.message, 400));
+          if (!selected.some(p => p.configured && suppliesVod(p))) {
+            warnings.unshift('No hay una fuente de películas y series configurada. Revisa la lista de proveedores.');
+          }
+        }
         if (!total && !warnings.length) warnings.push('No hay contenido disponible en esta sección de los proveedores configurados.');
-        return ok(res, { items: pagination ? items : items.slice((page - 1) * pageSize, page * pageSize), total,
+        return ok(res, { items: pageItems, total,
           page: pagination ? Math.max(1, number(pagination.page, page)) : page,
           pageSize: pagination ? Math.max(1, number(pagination.pageSize, pageSize, 100)) : pageSize,
-          hasMore: pagination ? !!pagination.hasMore : page * pageSize < total, categories, countries, providers: providers.map(providerDto),
+          hasMore, categories, countries, providers: providers.map(providerDto),
           stale: loaded.some((result) => result.catalog.stale), warning: warnings.join(' '), section });
       }
 
@@ -326,6 +401,9 @@ function createXuperApi(options = {}) {
         title: cleanText(item.title || item.name), duration: number(stream.duration), subtitles, tracks: [],
         signalCount: number(stream.signalCount, list(item.signals).length || 1, 16) });
     } catch (error) {
+      if (error.message === 'PROVIDER_AUTH_FAILED') {
+        return fail(res, 503, 'El proveedor rechazó el acceso. Revisa la autorización en el servidor.', 'PROVIDER_AUTH_FAILED');
+      }
       if (error.message === 'INVALID_INPUT') return fail(res, 400, 'Los filtros o identificadores no son válidos.', 'INVALID_INPUT');
       return fail(res, 503, 'No se pudo cargar el proveedor. Vuelve a intentarlo más tarde.', 'PROVIDER_UNAVAILABLE');
     }

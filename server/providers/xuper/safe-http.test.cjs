@@ -62,3 +62,11 @@ test('bounded HTTPS download rejects redirects, oversized and compressed respons
   await assert.rejects(fetchText('https://catalog.example/a', { ...options, request: remote(200, 'x', { 'content-length': 100000000 }) }));
   await assert.rejects(fetchText('https://catalog.example/a', { ...options, request: remote(200, 'x', { 'content-encoding': 'gzip' }) }));
 });
+
+test('401 and 403 identify an upstream access refusal without exposing response data', async () => {
+  for (const status of [401, 403]) {
+    await assert.rejects(fetchText('https://catalog.example/api', {
+      lookup: async () => [{ address: '8.8.8.8', family: 4 }], request: remote(status, 'private-response')
+    }), { message: 'PROVIDER_AUTH_FAILED' });
+  }
+});

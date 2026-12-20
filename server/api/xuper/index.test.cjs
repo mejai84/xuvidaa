@@ -57,7 +57,7 @@ test('bootstrap reports honest capabilities and unverified Xuper remains disable
   assert.equal(result.body.capabilities.downloads, false);
   assert.equal(result.body.capabilities.transcode, false);
   assert.equal(result.body.providers.find((provider) => provider.id === 'xuper_premium').configured, false);
-  assert.match(result.body.providers.find((provider) => provider.id === 'xuper_premium').message, /Pendiente/);
+  assert.equal(result.body.providers.find((provider) => provider.id === 'xuper_premium').status, 'not_configured');
   assert.equal(result.headers['Cache-Control'], 'private, no-store');
 });
 

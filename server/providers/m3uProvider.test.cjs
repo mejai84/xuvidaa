@@ -295,3 +295,13 @@ test('Caché: fallback a último catálogo válido ante fallo de red o respuesta
   assert.equal(fallback.stale, true);
 });
 
+
+test('a comma inside a quoted EXTINF property never turns metadata into the movie title', () => {
+  const item = parseExtInfLine('#EXTINF:-1 tvg-name="Luna, sol" tvg-logo="https://art.example/luna.jpg" group-title="Drama, comedia",Luna, sol (2026)');
+  assert.equal(item.title, 'Luna, sol (2026)');
+  assert.equal(item.groupTitle, 'Drama, comedia');
+  assert.equal(item.tvgName, 'Luna, sol');
+  assert.equal(item.tvgLogo, 'https://art.example/luna.jpg');
+  assert.equal(parseExtInfLine("#EXTINF:-1 tvg-name='Uno, dos',Uno, dos").title, 'Uno, dos');
+  assert.equal(parseExtInfLine('#EXTINF:-1 tvg-name="Hola, tú"').title, 'Hola, tú');
+});

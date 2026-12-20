@@ -8,7 +8,8 @@
     ['kids', 'Infantil', 'home'], ['anime', 'Anime', 'film'],
     ['history', 'Historial', 'clock']
   ];
-  var TITLES = { home: 'Destacados', videoteca: 'Videoteca', kids: 'Infantil', anime: 'Anime', movies: 'Películas', series: 'Series', live: 'TV en vivo', radio: 'Radio', music: 'Música', lists: 'Mis listas', favorites: 'Favoritos', history: 'Historial', providers: 'Mis proveedores IPTV', settings: 'Configuración' };
+  NAV.splice(1, 0, ['xuper', 'Xuper', 'film']);
+  var TITLES = { xuper: 'Catálogo Xuper', home: 'Destacados', videoteca: 'Videoteca', kids: 'Infantil', anime: 'Anime', movies: 'Películas', series: 'Series', live: 'TV en vivo', radio: 'Radio', music: 'Música', lists: 'Mis listas', favorites: 'Favoritos', history: 'Historial', providers: 'Mis proveedores IPTV', settings: 'Configuración' };
   var TYPES = { movie: 'Película', series: 'Serie', live: 'En vivo', radio: 'Radio', music: 'Música' };
   var PATHS = {
     home: 'M3 10l9-7 9 7v10H7V10m3 10v-7h4v7', tv: 'M3 6h18v14H3zM8 2l4 4 4-4',
@@ -79,7 +80,7 @@
   }
   function requestError(message, code, status) { var error = new Error(message); error.code = /^[A-Z][A-Z0-9_]{0,63}$/.test(code || '') ? code : ''; error.status = Number(status) || 0; return error; }
   function recoverableError(error) {
-    if (/^(?:UNSUPPORTED_FORMAT|UNSUPPORTED_SOURCE|UNSUPPORTED_BROWSER|INVALID_STREAM|INVALID_INPUT|INVALID_METHOD|NOT_FOUND|CONTENT_NOT_FOUND|STREAM_NOT_FOUND|PROVIDER_NOT_CONFIGURED|MEDIA_NOT_CONFIGURED|AUTH_REQUIRED)$/.test(error.code || '')) return false;
+    if (/^(?:UNSUPPORTED_FORMAT|UNSUPPORTED_SOURCE|UNSUPPORTED_BROWSER|INVALID_STREAM|INVALID_INPUT|INVALID_METHOD|NOT_FOUND|CONTENT_NOT_FOUND|STREAM_NOT_FOUND|PROVIDER_NOT_CONFIGURED|MEDIA_NOT_CONFIGURED|PROVIDER_AUTH_FAILED|AUTH_REQUIRED)$/.test(error.code || '')) return false;
     return !error.status || error.status === 408 || error.status === 429 || error.status >= 500;
   }
   function confirmedRestriction(item) {
@@ -102,10 +103,44 @@
   function loadSection(section, reset) {
     if (!TITLES[section]) section = 'home';
     closePlayer(); closeDetail(); stopHero(); state.section = section; state.seq++; if (reset !== false) { state.q = ''; state.category = ''; state.country = ''; state.page = 1; }
+    if (state.provider !== 'all' && !state.providers.some(function (p) {
+      return p.id === state.provider && availableForSection(p);
+    })) state.provider = 'all';
     mountNav(); clear(view); announce(''); document.title = TITLES[section] + ' · Xuper Premium';
+    state.reference = null;
+    if (section === 'xuper') { renderReference(); return; }
     if (section === 'settings' || section === 'providers') { renderSettings(section === 'providers'); focusFirst(); return; }
     if (section === 'favorites' || section === 'history' || section === 'lists') { renderLibrary(); focusFirst(); return; }
     renderCatalog();
+  }
+  function renderReference() {
+    var seq = ++state.seq;
+    clear(view);
+    view.appendChild(node('div', 'loading', 'Abriendo catálogo Xuper…'));
+    api('reference').then(function (data) {
+      if (seq !== state.seq) return;
+      state.reference = window.TVReference.mount(view, data, {
+        providerName: providerName,
+        select: openDetail,
+        lookup: function (title, type) {
+          return api('catalog', { section: type === 'series' ? 'series' : 'movies',
+            provider: 'all', q: title.slice(0, 120), page: 1, pageSize: 24 }).then(function (result) {
+            if (seq !== state.seq) return [];
+            state.providers = result.providers || state.providers;
+            return (result.items || []).filter(function (row) {
+              return validItem(row) && row.type === type && !state.providers.some(function (p) {
+                return p.id === row.providerId && p.format === 'magis-metadata';
+              });
+            }).slice(0, 12);
+          });
+        }
+      });
+    }).catch(function () {
+      if (seq !== state.seq) return;
+      clear(view);
+      empty(view, 'No se pudo abrir el catálogo Xuper', 'Comprueba la conexión e inténtalo en 30 segundos. Las demás fuentes siguen disponibles.',
+        { label: 'Volver a intentar', run: renderReference });
+    });
   }
   function heading(title, description, count) { var head = node('div', 'page-heading'); var copy = node('div'); copy.appendChild(node('h1', '', title)); if (description) copy.appendChild(node('p', '', description)); head.appendChild(copy); if (count !== undefined) head.appendChild(node('span', 'page-count', count + ' contenidos')); return head; }
   function empty(parent, title, description, action) { var box = node('section', 'empty-state'); var symbol = node('div', 'empty-symbol'); symbol.appendChild(icon(state.section === 'radio' ? 'radio' : state.section === 'music' ? 'music' : 'film')); box.appendChild(symbol); box.appendChild(node('h2', '', title)); box.appendChild(node('p', '', description)); if (action) box.appendChild(button(action.label, action.run, 'primary')); parent.appendChild(box); }
@@ -137,9 +172,18 @@
       if (!reducedMotion()) state.heroTimer = window.setInterval(rotate, 10000);
     }
   }
+  function availableForSection(provider) {
+    if (!provider.configured) return false;
+    var sections = provider.sections || [];
+    if (state.section === 'home' || !sections.length) return true;
+    if (['kids', 'anime', 'videoteca'].indexOf(state.section) >= 0) {
+      return sections.indexOf('movies') >= 0 || sections.indexOf('series') >= 0;
+    }
+    return sections.indexOf(state.section) >= 0;
+  }
   function renderFilters(parent, categories, countries) {
     var form = node('form', 'filters'); var input = node('input'); input.type = 'search'; input.id = 'catalog-search'; input.placeholder = 'Título, canal o emisora'; input.maxLength = 120; input.value = state.q; form.appendChild(field('Buscar en el catálogo', input, 'search-field'));
-    var providers = node('select'); providers.id = 'catalog-provider'; option(providers, 'Todos los proveedores', 'all'); state.providers.filter(function (p) { return p.configured; }).forEach(function (p) { option(providers, p.name, p.id); }); providers.value = state.provider; form.appendChild(field('Proveedor', providers));
+    var providers = node('select'); providers.id = 'catalog-provider'; option(providers, 'Todos los proveedores', 'all'); state.providers.filter(availableForSection).forEach(function (p) { option(providers, p.name, p.id); }); providers.value = state.provider; form.appendChild(field('Proveedor', providers));
     var country;
     if (state.section === 'radio' && countries && countries.length) { country = node('select'); country.id = 'catalog-country'; option(country, 'Todos los países', ''); countries.forEach(function (c) { var value = typeof c === 'string' ? c : c.id || c.code || c.name; option(country, typeof c === 'string' ? c : c.name || value, value); }); country.value = state.country; form.appendChild(field('País', country)); }
     var submit = node('button', 'button primary', 'Buscar'); submit.type = 'submit'; form.appendChild(submit);
@@ -150,13 +194,13 @@
   function renderCatalog() {
     stopHero(); var seq = ++state.seq; var section = state.section; var previousFocus = document.activeElement && document.activeElement.id; clear(view); view.appendChild(node('div', 'loading', 'Cargando catálogo…')); view.setAttribute('aria-busy', 'true');
     api('catalog', { section: section, provider: state.provider, q: state.q, category: state.category, country: state.country, page: state.page, pageSize: 48 }).then(function (data) {
-      if (seq !== state.seq) return; state.items = (data.items || []).filter(validItem); if (section === 'live') state.liveItems = state.items.slice(); clear(view); view.removeAttribute('aria-busy'); announce((data.stale ? 'Catálogo guardado: puede estar desactualizado. ' : '') + (data.warning || ''));
+      if (seq !== state.seq) return; if (data.providers) state.providers = data.providers; state.items = (data.items || []).filter(validItem); if (section === 'live') state.liveItems = state.items.slice(); clear(view); view.removeAttribute('aria-busy'); announce((data.stale ? 'Catálogo guardado: puede estar desactualizado. ' : '') + (data.warning || ''));
       if (section !== 'home') view.appendChild(heading(TITLES[section], section === 'live' ? 'Canales de tus proveedores autorizados.' : section === 'radio' ? 'Emisoras disponibles en tus listas.' : section === 'music' ? 'Tu biblioteca musical autorizada.' : '', Number(data.total) || 0));
       if (section === 'home' && state.items.length && !state.q && !state.category) { view.appendChild(node('h1', 'sr-only', 'Destacados')); renderMosaic(view, state.items); }
       else if (section === 'home' && !state.items.length) { var hero = node('section', 'hero hero-empty'); var copy = node('div', 'hero-copy'); copy.appendChild(node('span', 'hero-kicker', 'Xuper Premium')); copy.appendChild(node('h1', '', 'Todo tu entretenimiento. En un solo lugar.')); copy.appendChild(node('p', '', 'Películas, series, TV en vivo, radio y música de los proveedores que tengas autorizados.')); copy.appendChild(button('Ver mis proveedores', function () { navigate('providers'); }, 'primary')); hero.appendChild(copy); view.appendChild(hero); }
       renderFilters(view, data.categories || [], data.countries || []);
       if (section === 'music') { var official = node('div', 'notice'); official.appendChild(node('span', '', 'YouTube Music está disponible a través de su servicio oficial. ')); var link = node('a', '', 'Abrir YouTube Music'); link.href = 'https://music.youtube.com/'; link.target = '_blank'; link.rel = 'noopener noreferrer'; official.appendChild(link); view.appendChild(official); }
-      if (!state.items.length) empty(view, state.q ? 'No encontramos resultados' : 'Todavía no hay contenido disponible', state.q ? 'Prueba otro título o elige un proveedor diferente.' : 'El catálogo aparecerá cuando un proveedor autorizado esté configurado y responda. Revisa el estado de tus proveedores para continuar.', { label: 'Revisar proveedores', run: function () { navigate('providers'); } });
+      if (!state.items.length) empty(view, state.q ? 'No encontramos resultados' : 'Todavía no hay contenido disponible', state.q ? 'Prueba otro título o elige un proveedor diferente.' : 'Revisa los proveedores de películas y series y el filtro seleccionado.', { label: 'Revisar proveedores', run: function () { navigate('providers'); } });
       else if (section === 'home' && !state.q && !state.category) { var records = profile().history.filter(function (r) { return r.position > 10 && (!r.duration || r.position < r.duration - 30); }); shelf(view, 'Continuar viendo', records.slice(0, 12)); var movies = state.items.filter(function (i) { return i.type === 'movie'; }); var series = state.items.filter(function (i) { return i.type === 'series'; }); shelf(view, 'Películas para ti', movies.slice(0, 18)); shelf(view, 'Series para seguir', series.slice(0, 18)); shelf(view, 'Tu selección', state.items.filter(function (i) { return i.type !== 'movie' && i.type !== 'series'; }).slice(0, 18)); }
       else { var grid = node('div', 'media-grid'); state.items.forEach(function (item) { grid.appendChild(mediaCard(item)); }); view.appendChild(grid); }
       if (data.hasMore || state.page > 1) { var paging = node('div', 'pagination'); var prev = button('Anterior', function () { state.page--; renderCatalog(); }, 'quiet'); prev.disabled = state.page === 1; paging.appendChild(prev); paging.appendChild(node('span', '', 'Página ' + state.page)); var next = button('Siguiente', function () { state.page++; renderCatalog(); }, ''); next.disabled = !data.hasMore; paging.appendChild(next); view.appendChild(paging); }
@@ -178,7 +222,57 @@
   }
   function renderSettings(providersOnly) {
     clear(view); view.appendChild(heading(providersOnly ? 'Mis proveedores IPTV' : 'Configuración', providersOnly ? 'Conexiones y catálogos autorizados.' : 'Personaliza la experiencia de este navegador.'));
-    var list = node('div', 'provider-list'); state.providers.forEach(function (provider) { var row = node('article', 'provider-row'); var info = node('div'); info.appendChild(node('h3', '', text(provider.name, 100))); var labels = { configured: 'Configurado', ready: 'Disponible', available: 'Disponible', disabled: 'Desactivado', unconfigured: 'Sin configurar', pending_verification: 'Pendiente de verificación', unavailable: 'No disponible', stale: 'Catálogo guardado', error: 'Conexión no disponible' }; info.appendChild(node('span', 'provider-state', labels[provider.status] || (provider.configured ? 'Configurado' : 'Sin configurar'))); info.appendChild(node('p', '', text(provider.message || (provider.configured ? 'Valida la conexión actualizando el catálogo.' : 'Requiere configuración autorizada en el servidor.'), 600))); if (provider.format) info.appendChild(node('p', '', 'Formato: ' + text(provider.format, 50))); row.appendChild(info); if (provider.configured) row.appendChild(button('Validar y actualizar', function (event) { var b = event.currentTarget; b.disabled = true; b.textContent = 'Validando…'; api('refresh', { providerId: provider.id }, 'POST').then(function (result) { announce(result.message || result.warning || 'Catálogo actualizado.'); return api('providers'); }).then(function (data) { state.providers = data.providers || state.providers; renderSettings(providersOnly); }).catch(function (error) { announce(error.message); b.disabled = false; b.textContent = 'Validar y actualizar'; }); }, '', 'refresh')); list.appendChild(row); }); view.appendChild(list);
+    var labels = {
+      configured: 'Por comprobar', connected: 'Conectado', ready: 'Disponible', available: 'Disponible',
+      disabled: 'Desactivado', unconfigured: 'Sin configurar', not_configured: 'Sin configurar',
+      invalid_config: 'Configuración incompleta', auth_failed: 'Acceso rechazado', partial: 'Catálogo parcial',
+      pending_verification: 'Pendiente de verificación', unavailable: 'No disponible',
+      stale: 'Catálogo guardado', error: 'Conexión no disponible', official_link: 'Sitio oficial'
+    };
+    var list = node('div', 'provider-list');
+    state.providers.forEach(function (provider) {
+      var row = node('article', 'provider-row');
+      var info = node('div');
+      info.appendChild(node('h3', '', text(provider.name, 100)));
+      var badge = node('span', 'provider-state');
+      var message = node('p');
+      function updateInfo(current) {
+        badge.textContent = labels[current.status] || (current.configured ? 'Configurado' : 'Sin configurar');
+        message.textContent = text(current.message || (current.status === 'connected' ?
+          'El proveedor respondió correctamente.' : 'Puedes comprobar la conexión actualizando el catálogo.'), 600);
+      }
+      updateInfo(provider);
+      info.appendChild(badge);
+      info.appendChild(message);
+      if (provider.format && provider.format !== 'unverified') info.appendChild(node('p', '', 'Formato: ' + text(provider.format, 50)));
+      row.appendChild(info);
+      if (provider.id === 'xuper_premium' && !provider.configured) {
+        row.appendChild(button('Abrir catálogo Xuper', function () { navigate('xuper'); }, 'primary', 'film'));
+      }
+      if (provider.configured) row.appendChild(button('Validar y actualizar', function (event) {
+        var b = event.currentTarget;
+        var seq = state.seq;
+        b.disabled = true;
+        b.textContent = 'Validando…';
+        api('refresh', { providerId: provider.id }, 'POST').then(function (result) {
+          if (seq !== state.seq) return;
+          state.providers = result.providers || state.providers;
+          updateInfo(result.provider || provider);
+          announce(result.warning || result.message || 'Catálogo actualizado.');
+        }).catch(function (error) {
+          if (seq !== state.seq) return;
+          announce(error.message);
+          if (error.code === 'PROVIDER_AUTH_FAILED' || error.code === 'PROVIDER_UNAVAILABLE') {
+            provider = state.providers.filter(function (p) { return p.id === provider.id; })[0] || provider;
+            provider.status = error.code === 'PROVIDER_AUTH_FAILED' ? 'auth_failed' : 'unavailable';
+            provider.message = error.message;
+            updateInfo(provider);
+          }
+        }).then(function () { b.disabled = false; b.textContent = 'Validar y actualizar'; });
+      }, '', 'refresh'));
+      list.appendChild(row);
+    });
+    view.appendChild(list);
     var help = node('div', 'notice'); help.appendChild(node('p', '', 'M3U, M3U8, Xtream y JSON: el administrador añade las listas autorizadas en la configuración privada del servidor. Las claves y las direcciones privadas no se guardan en este navegador.')); help.appendChild(node('p', '', 'Xuper Premium necesita un servicio y una suscripción verificables. El portable no proporciona una licencia de acceso a contenido.')); view.appendChild(help);
     if (providersOnly) return;
     var shortcuts = node('div', 'actions'); shortcuts.appendChild(button('Mis listas', function () { navigate('lists'); }, '', 'folder')); shortcuts.appendChild(button('Favoritos', function () { navigate('favorites'); }, '', 'heart')); view.appendChild(shortcuts);
@@ -198,23 +292,120 @@
     var item = state.detailItem; var content = byId('detail-content'); var focused = document.activeElement; clear(content); var close = button('Volver', closeDetail, 'quiet detail-close', 'left'); content.appendChild(close); var main = node('div', 'detail-main'); var poster = node('div', 'detail-poster'); placeholder(poster, item); artwork(poster, item.poster, item.title); main.appendChild(poster); var info = node('div', 'detail-info'); var title = node('h2', '', text(item.title, 220)); title.id = 'detail-title'; info.appendChild(title); info.appendChild(node('div', 'detail-meta', [TYPES[item.type] || 'Contenido', item.year, item.category, providerName(item.providerId)].filter(Boolean).join(' · '))); info.appendChild(node('p', '', text(item.synopsis || 'El proveedor no incluye una sinopsis para este contenido.', 5000))); var actions = node('div', 'actions detail-actions');
     if (item.signals && item.signals.length > 1) { var signal = node('select'); signal.id = 'detail-signal'; item.signals.forEach(function (s, i) { option(signal, text(s.label || 'Señal ' + (i + 1), 100), String(s.id == null ? i : s.id)); }); signal.value = state.selectedSignal || '0'; signal.addEventListener('change', function () { state.selectedSignal = signal.value; }); info.appendChild(field('Señal de reproducción', signal)); }
     var restriction = confirmedRestriction(item); if (restriction) info.appendChild(node('p', 'notice', text(restriction.message, 700)));
+    var start = item.type === 'series' && window.XuperEpisodes &&
+      window.XuperEpisodes.startEpisode(state.seasons, item, profile().history, resumeRecord);
     if (item.type !== 'series') actions.appendChild(playAction(item, null, progress(item) && progress(item).position > 10 ? 'Continuar' : (item.type === 'radio' || item.type === 'music' ? 'Escuchar' : 'Reproducir'), 'primary'));
-    else if (resumeRecord && resumeRecord.parentId) { var resumeItem = safeItem(resumeRecord); resumeItem.type = 'series'; state.seasons.forEach(function (season) { (season.episodes || []).forEach(function (episode) { if (episode.id === resumeItem.id) resumeItem.playbackRestriction = episode.playbackRestriction; }); }); var resumeRestriction = confirmedRestriction(resumeItem); if (resumeRestriction) info.appendChild(node('p', 'notice', text(resumeRestriction.message, 700))); actions.appendChild(playAction(resumeItem, item, 'Continuar episodio', 'primary')); }
+    else if (start) {
+      var initial = episodeItem(start, item), saved = progress(initial);
+      var resume = saved && saved.position > 10 && (!saved.duration || saved.position < saved.duration - 15);
+      if (confirmedRestriction(initial)) info.appendChild(node('p', 'notice', text(initial.playbackRestriction.message, 700)));
+      actions.appendChild(playAction(initial, item, (resume ? 'Continuar' : 'Reproducir') +
+        ' · ' + start.seasonTitle + ' · Ep. ' + start.number, 'primary'));
+    }
     var fav = button(favorite(item) ? 'Quitar favorito' : 'Guardar favorito', function () { toggleFavorite(item); clear(fav); fav.appendChild(icon('heart')); fav.appendChild(node('span', '', favorite(item) ? 'Quitar favorito' : 'Guardar favorito')); fav.setAttribute('aria-pressed', String(favorite(item))); }, '', 'heart'); fav.setAttribute('aria-pressed', String(favorite(item))); actions.appendChild(fav); info.appendChild(actions);
     var playlists = profile().playlists; if (playlists.length) { var add = node('div', 'add-playlist'); var select = node('select'); select.id = 'detail-playlist'; playlists.forEach(function (list) { option(select, list.name, list.id); }); add.appendChild(field('Añadir a una lista', select)); add.appendChild(button('Añadir', function () { var list = playlists.filter(function (l) { return l.id === select.value; })[0]; if (list && !list.items.some(function (entry) { return itemKey(entry) === itemKey(item); })) { if (list.items.length >= 300) return detailNotice('La lista ha alcanzado el máximo de 300 elementos.'); list.items.push(safeItem(item)); save(); } detailNotice('Añadido a ' + list.name + '.'); }, 'quiet')); info.appendChild(add); } else info.appendChild(button('Crear una lista personal', function () { closeDetail(); navigate('lists'); }, 'quiet small'));
     if (item.type === 'live') info.appendChild(button('Consultar guía de TV', function () { api('guide', { providerId: item.providerId, id: item.id }).then(function (data) { var programs = data.programmes || []; detailNotice(programs.length ? programs.slice(0, 8).map(function (p) { var at = Number(p.start); return (isFinite(at) && at > 0 ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' : '') + text(p.title, 180); }).join(' · ') : data.message || 'Este proveedor no ofrece una guía de TV.'); }).catch(function (error) { detailNotice(error.message); }); }, 'quiet small'));
     var message = node('p', 'muted'); message.id = 'detail-message'; message.setAttribute('role', 'status'); info.appendChild(message); main.appendChild(info); content.appendChild(main);
-    if (item.type === 'series') { var episodes = node('section', 'episode-area'); episodes.appendChild(node('h3', '', 'Temporadas y episodios')); if (!state.seasons.length) episodes.appendChild(node('p', '', 'Este proveedor no incluye episodios disponibles.')); else { var seasons = node('select'); seasons.id = 'season-select'; seasons.setAttribute('aria-label', 'Temporada'); state.seasons.forEach(function (season, index) { option(seasons, season.title || 'Temporada ' + (season.number || index + 1), String(index)); }); episodes.appendChild(seasons); var list = node('div', 'episode-list'); episodes.appendChild(list); seasons.addEventListener('change', function () { renderEpisodes(list, state.seasons[Number(seasons.value)], item); }); renderEpisodes(list, state.seasons[0], item); } content.appendChild(episodes); }
+    if (item.type === 'series') { var episodes = node('section', 'episode-area'); episodes.appendChild(node('h3', '', 'Temporadas y episodios')); if (!state.seasons.length) episodes.appendChild(node('p', '', 'Este proveedor no incluye episodios disponibles.')); else { var seasons = node('select'); seasons.id = 'season-select'; seasons.setAttribute('aria-label', 'Temporada'); state.seasons.forEach(function (season, index) { option(seasons, season.title || 'Temporada ' + (season.number || index + 1), String(index)); }); episodes.appendChild(seasons); var list = node('div', 'episode-list'); episodes.appendChild(list); seasons.addEventListener('change', function () { renderEpisodes(list, state.seasons[Number(seasons.value)], item); }); seasons.value = String(start ? start.seasonIndex : 0); renderEpisodes(list, state.seasons[Number(seasons.value)], item); } content.appendChild(episodes); }
     if (!focused || !document.contains(focused)) close.focus();
   }
   function detailNotice(message) { var n = byId('detail-message'); if (n) n.textContent = text(message, 2000); }
   function renderEpisodes(parent, season, series) { clear(parent); (season.episodes || []).forEach(function (episode, index) { var item = { id: episode.id, providerId: series.providerId, title: episode.title || 'Episodio ' + (episode.number || index + 1), type: 'series', category: series.category, year: series.year, playbackRestriction: episode.playbackRestriction }; var row = node('article', 'episode'); var copy = node('div'); copy.appendChild(node('h3', '', item.title)); var record = progress(item); copy.appendChild(node('p', '', record ? 'Visto hasta ' + durationLabel(record.position) : 'Episodio ' + (episode.number || index + 1))); var restriction = confirmedRestriction(item); if (restriction) copy.appendChild(node('p', '', text(restriction.message, 700))); row.appendChild(copy); row.appendChild(playAction(item, series, record && record.position > 10 ? 'Continuar' : 'Reproducir', 'quiet')); parent.appendChild(row); }); if (!(season.episodes || []).length) parent.appendChild(node('p', '', 'No hay episodios en esta temporada.')); }
 
+  function episodeEntries() {
+    return state.playing && state.playing.series && window.XuperEpisodes
+      ? window.XuperEpisodes.listEpisodes(state.playing.episodeSeasons) : [];
+  }
+  function episodeItem(entry, series) {
+    return { id: entry.id, providerId: series.providerId, title: entry.title, type: 'series',
+      category: series.category, year: series.year, playbackRestriction: entry.playbackRestriction };
+  }
+  function closeEpisodePicker(restoreFocus) {
+    byId('episode-picker').hidden = true;
+    clear(byId('player-episodes'));
+    byId('player-season').onchange = null;
+    byId('episode-picker-toggle').setAttribute('aria-expanded', 'false');
+    if (restoreFocus !== false && !byId('episode-picker-toggle').hidden) byId('episode-picker-toggle').focus();
+  }
+  function renderPlayerEpisodes() {
+    var entries = episodeEntries(), seasons = state.playing && state.playing.episodeSeasons || [];
+    var selector = byId('player-season'), container = byId('player-episodes');
+    clear(selector); clear(container);
+    if (!entries.length || !state.playing || !state.playing.series) return;
+    var currentId = state.playing.item.id, selectedIndex = 0;
+    for (var i = 0; i < entries.length; i++) if (entries[i].id === currentId) { selectedIndex = entries[i].seasonIndex; break; }
+    seasons.forEach(function (season, index) {
+      if (!season || !Array.isArray(season.episodes) || !entries.some(function (entry) { return entry.seasonIndex === index; })) return;
+      option(selector, text(season.title || ('Temporada ' + (season.number || index + 1)), 100), String(index));
+    });
+    function showSeason() {
+      clear(container);
+      var seasonIndex = Number(selector.value), series = state.playing.series;
+      entries.filter(function (entry) { return entry.seasonIndex === seasonIndex; }).forEach(function (entry) {
+        var item = episodeItem(entry, series), restricted = confirmedRestriction(item);
+        var label = (entry.number || '') + '. ' + entry.title + (entry.id === currentId ? ' · Reproduciendo' : '');
+        var choice = button(label, function () { closeEpisodePicker(false); play(item, series); }, 'episode-choice');
+        choice.setAttribute('aria-current', entry.id === currentId ? 'true' : 'false');
+        if (restricted) { choice.disabled = true; choice.title = text(restricted.message, 700); }
+        container.appendChild(choice);
+      });
+    }
+    selector.value = String(selectedIndex);
+    if (!selector.value && selector.options.length) selector.selectedIndex = 0;
+    selector.onchange = function () {
+      showSeason();
+      var first = container.querySelector('button:not([disabled])');
+      if (first) first.focus();
+    };
+    showSeason();
+  }
+  function updatePlayerEpisodeControls() {
+    var entries = episodeEntries();
+    var available = entries.length > 0;
+    byId('episode-picker-toggle').hidden = !available;
+    var next = available && window.XuperEpisodes.adjacentEpisode(state.playing.episodeSeasons, state.playing.item.id, 1);
+    byId('next-episode').hidden = !next;
+    byId('next-episode').disabled = !!(next && confirmedRestriction(episodeItem(next, state.playing.series)));
+    if (next && byId('next-episode').disabled) byId('next-episode').title = next.playbackRestriction.message;
+    else byId('next-episode').removeAttribute('title');
+  }
+  function toggleEpisodePicker() {
+    if (byId('episode-picker-toggle').hidden) return;
+    if (!byId('episode-picker').hidden) return closeEpisodePicker();
+    renderPlayerEpisodes();
+    byId('episode-picker').hidden = false;
+    byId('episode-picker-toggle').setAttribute('aria-expanded', 'true');
+    var selected = byId('player-episodes').querySelector('[aria-current="true"]:not([disabled])');
+    (selected || byId('episode-picker-close')).focus();
+  }
+  function playNextEpisode() {
+    if (!state.playing || !state.playing.series || !window.XuperEpisodes) return;
+    var next = window.XuperEpisodes.adjacentEpisode(state.playing.episodeSeasons, state.playing.item.id, 1);
+    if (!next) return playerStatus('No hay más episodios disponibles en esta serie.');
+    var item = episodeItem(next, state.playing.series);
+    if (confirmedRestriction(item)) return playerStatus(item.playbackRestriction.message, true);
+    closeEpisodePicker(false);
+    play(item, state.playing.series);
+  }
+  function seekBy(seconds) {
+    if (!state.playing || !state.playing.ready || !isFinite(video.duration) || video.duration <= 0) return;
+    try { video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + seconds)); }
+    catch (_) { playerStatus('No se puede avanzar o retroceder en esta señal.'); }
+  }
+
   function destroyMedia() { if (state.hls) { state.hls.destroy(); state.hls = null; } video.pause(); video.removeAttribute('src'); while (video.firstChild) video.removeChild(video.firstChild); video.load(); if (state.retryTimer) window.clearTimeout(state.retryTimer); state.retryTimer = null; }
-  function closePlayer() { if (byId('player').hidden) return; writeProgress(true); state.playSeq++; state.playing = null; destroyMedia(); byId('player').hidden = true; if (byId('detail').hidden && byId('login').hidden) setBackgroundInert(false); else if (!byId('detail').hidden) { byId('detail').removeAttribute('aria-hidden'); var close = byId('detail').querySelector('button'); if (close) close.focus(); } if (document.fullscreenElement && document.exitFullscreen) { var pending = document.exitFullscreen(); if (pending && pending.catch) pending.catch(function () {}); } }
+  function closePlayer() { if (byId('player').hidden) return; closeEpisodePicker(false); writeProgress(true); state.playSeq++; state.playing = null; destroyMedia(); byId('player').hidden = true; if (byId('detail').hidden && byId('login').hidden) setBackgroundInert(false); else if (!byId('detail').hidden) { byId('detail').removeAttribute('aria-hidden'); var close = byId('detail').querySelector('button'); if (close) close.focus(); } if (document.fullscreenElement && document.exitFullscreen) { var pending = document.exitFullscreen(); if (pending && pending.catch) pending.catch(function () {}); } }
   function playerStatus(message, error) { byId('player-status').textContent = text(message, 700); byId('player-status').className = error ? 'error-text' : ''; }
   function play(item, series, retrying) {
-    if (!validItem(item)) return; var restriction = confirmedRestriction(item); if (restriction) { detailNotice(restriction.message); return; } writeProgress(true); var seq = ++state.playSeq; var selectedSignal = retrying && state.playing ? state.playing.signal : state.detailItem && itemKey(state.detailItem) === itemKey(item) ? state.selectedSignal || '0' : '0'; destroyMedia(); if (!retrying) state.retries = 0; state.playing = { item: safeItem(item), series: series ? safeItem(series) : null, signal: selectedSignal, ready: false, failed: false, canRetry: false }; byId('player').hidden = false; byId('detail').setAttribute('aria-hidden', 'true'); setBackgroundInert(true); byId('player').className = 'overlay player-overlay' + ((item.type === 'radio' || item.type === 'music') ? ' audio-mode' : ''); byId('player-title').textContent = series ? series.title + ' — ' + item.title : item.title; playerStatus('Preparando reproducción…'); byId('player-toggle').disabled = true; byId('player-retry').hidden = true; ['quality-label', 'audio-label', 'subtitle-label'].forEach(function (id) { byId(id).hidden = true; }); byId('channel-previous').hidden = byId('channel-next').hidden = item.type !== 'live' || state.liveItems.length < 2; byId('player-close').focus();
+    if (!validItem(item)) return; var restriction = confirmedRestriction(item); if (restriction) { detailNotice(restriction.message); return; }
+    var episodeSeasons = series && state.detailItem && itemKey(series) === itemKey(state.detailItem) ? state.seasons : [];
+    writeProgress(true); var seq = ++state.playSeq; var selectedSignal = retrying && state.playing ? state.playing.signal : state.detailItem && itemKey(state.detailItem) === itemKey(item) ? state.selectedSignal || '0' : '0'; destroyMedia(); if (!retrying) state.retries = 0; state.playing = { item: safeItem(item), series: series ? safeItem(series) : null, episodeSeasons: episodeSeasons, signal: selectedSignal, ready: false, failed: false, canRetry: false }; byId('player').hidden = false; byId('detail').setAttribute('aria-hidden', 'true'); setBackgroundInert(true); byId('player').className = 'overlay player-overlay' + ((item.type === 'radio' || item.type === 'music') ? ' audio-mode' : ''); byId('player-title').textContent = series ? series.title + ' — ' + item.title : item.title; closeEpisodePicker(false);
+    var isVod = item.type === 'series' || item.type === 'movie';
+    byId('seek-back').hidden = byId('seek-forward').hidden = byId('speed-label').hidden = !isVod;
+    video.playbackRate = 1;
+    byId('playback-speed').value = '1';
+    updatePlayerEpisodeControls();
+    playerStatus('Preparando reproducción…'); byId('player-toggle').disabled = true; byId('player-retry').hidden = true; ['quality-label', 'audio-label', 'subtitle-label'].forEach(function (id) { byId(id).hidden = true; }); byId('channel-previous').hidden = byId('channel-next').hidden = item.type !== 'live' || state.liveItems.length < 2; byId('player-close').focus();
     api('resolve', { providerId: item.providerId, id: item.id, signal: selectedSignal }).then(function (data) {
       if (seq !== state.playSeq) return; var source = relayUrl(data.mediaUrl || data.url); if (!source) throw requestError('El proveedor no devolvió una fuente de reproducción segura.', 'UNSUPPORTED_SOURCE'); if (/matroska|x-msvideo|avi/i.test(data.mime || '')) throw requestError('Este formato necesita un servicio de conversión compatible. Todavía no está habilitado.', 'UNSUPPORTED_FORMAT');
       state.playing.expiry = Number(data.expiresAt || data.mediaExpiresAt) || 0;
@@ -243,7 +434,13 @@
   function setupHlsTracks(hls) { var quality = byId('quality'); clear(quality); option(quality, 'Automática', '-1'); (hls.levels || []).forEach(function (level, index) { option(quality, level.height ? level.height + 'p' : 'Señal ' + (index + 1), String(index)); }); byId('quality-label').hidden = !hls.levels || hls.levels.length < 2; var audio = byId('audio-track'); clear(audio); (hls.audioTracks || []).forEach(function (track, index) { option(audio, track.name || track.lang || 'Audio ' + (index + 1), String(index)); }); byId('audio-label').hidden = !hls.audioTracks || hls.audioTracks.length < 2; if (hls.subtitleTracks && hls.subtitleTracks.length) { var sub = byId('subtitle-track'); clear(sub); option(sub, 'Desactivados', '-1'); hls.subtitleTracks.forEach(function (track, index) { option(sub, track.name || track.lang || 'Subtítulo ' + (index + 1), String(index)); }); sub.value = '-1'; byId('subtitle-label').hidden = false; } }
   function addSubtitles(tracks) { if (!tracks.length) return; var sub = byId('subtitle-track'); clear(sub); option(sub, 'Desactivados', '-1'); tracks.forEach(function (entry, index) { var src = relayUrl(entry.url || entry.src); if (!src) return; var track = node('track'); track.kind = 'subtitles'; track.label = text(entry.label || entry.name || 'Subtítulo ' + (index + 1), 100); var language = entry.language || entry.lang || ''; track.srclang = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(language) ? language : 'es'; track.src = src; video.appendChild(track); option(sub, track.label, String(video.children.length - 1)); }); sub.value = '-1'; byId('subtitle-label').hidden = sub.options.length < 2; }
   function changeChannel(offset) { if (!state.playing || !state.liveItems.length) return; var key = itemKey(state.playing.item); var index = -1; for (var i = 0; i < state.liveItems.length; i++) if (itemKey(state.liveItems[i]) === key) index = i; index = (index + offset + state.liveItems.length) % state.liveItems.length; play(state.liveItems[index]); }
-  function currentOverlay() { if (!byId('login').hidden) return byId('login'); if (!byId('player').hidden) return byId('player'); if (!byId('detail').hidden) return byId('detail'); return null; }
+  function currentOverlay() {
+    if (!byId('login').hidden) return byId('login');
+    if (!byId('player').hidden) return !byId('episode-picker').hidden ? byId('episode-picker') : byId('player');
+    if (!byId('detail').hidden) return byId('detail');
+    var ref = byId('ref-sheet');
+    return ref && !ref.hidden ? ref : null;
+  }
   function visibleFocusables(root) { return Array.prototype.slice.call((root || document).querySelectorAll('a[href],button,input,select,video,[tabindex="0"]')).filter(function (el) { if (el.disabled || el.hidden || el.getAttribute('aria-hidden') === 'true') return false; var r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && window.getComputedStyle(el).visibility !== 'hidden'; }); }
   function moveFocus(direction) {
     var root = currentOverlay() || document; var candidates = visibleFocusables(root); var active = document.activeElement; var from = active && active.getBoundingClientRect(); if (!from || !from.width || candidates.indexOf(active) < 0) { if (candidates[0]) candidates[0].focus(); return; }
@@ -254,7 +451,20 @@
   function handleKey(event) {
     if (event.altKey || event.ctrlKey || event.metaKey) return; var code = event.keyCode || event.which; var key = event.key; var active = document.activeElement; var editing = active && matches(active, 'input,textarea,select'); var overlay = currentOverlay();
     if (key === 'Tab' && overlay) { var items = visibleFocusables(overlay); if (items.length && (event.shiftKey && active === items[0] || !event.shiftKey && active === items[items.length - 1])) { event.preventDefault(); (event.shiftKey ? items[items.length - 1] : items[0]).focus(); } return; }
-    if (key === 'Escape' || code === 10009 || code === 461 || (code === 8 && !editing)) { event.preventDefault(); if (!byId('player').hidden) closePlayer(); else if (!byId('detail').hidden) closeDetail(); else if (!byId('login').hidden) window.location.href = '/'; else if (state.section !== 'home') navigate('home'); else window.location.href = '/'; return; }
+    if (key === 'Escape' || code === 10009 || code === 461 || (code === 8 && !editing)) { event.preventDefault(); if (overlay && overlay.id === 'ref-sheet' && state.reference) state.reference.close(); else if (!byId('episode-picker').hidden) closeEpisodePicker(); else if (!byId('player').hidden) closePlayer(); else if (!byId('detail').hidden) closeDetail(); else if (!byId('login').hidden) window.location.href = '/'; else if (state.section !== 'home') navigate('home'); else window.location.href = '/'; return; }
+    if (active === byId('player-season') && (code === 37 || code === 39)) {
+      event.preventDefault();
+      var nextIndex = active.selectedIndex + (code === 39 ? 1 : -1);
+      if (nextIndex >= 0 && nextIndex < active.options.length) { active.selectedIndex = nextIndex; active.onchange(); }
+      else byId('episode-picker-close').focus();
+      return;
+    }
+    if (!editing && active === video && code === 40 && overlay === byId('player')) {
+      event.preventDefault();
+      var toggle = byId('episode-picker-toggle');
+      (toggle.hidden ? byId('player-toggle') : toggle).focus();
+      return;
+    }
     if (!editing && (code >= 37 && code <= 40)) { event.preventDefault(); if (active === video && !byId('player').hidden && (code === 37 || code === 39) && state.playing && state.playing.item.type !== 'live') { if (isFinite(video.duration)) video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + (code === 37 ? -10 : 10))); } else moveFocus({ 37: 'left', 38: 'up', 39: 'right', 40: 'down' }[code]); return; }
     if (!byId('player').hidden && (code === 179 || code === 415 || code === 19 || key === 'MediaPlayPause' || (key === ' ' && active === video))) { event.preventDefault(); if (code === 415) beginPlayback(); else if (code === 19) video.pause(); else if (video.paused) beginPlayback(); else video.pause(); }
     if (!byId('player').hidden && (code === 427 || code === 428)) { event.preventDefault(); changeChannel(code === 427 ? 1 : -1); }
@@ -263,15 +473,25 @@
   function bootstrap() { return api('bootstrap').then(function (data) { state.providers = data.providers || []; state.boot = true; mountProfiles(); var hash = window.location.hash.slice(1); state.section = TITLES[hash] ? hash : 'home'; loadSection(state.section); }).catch(function (error) { mountProfiles(); mountNav(); clear(view); view.appendChild(heading('Xuper Premium')); empty(view, 'No se pudo conectar', error.message, { label: 'Volver a intentar', run: bootstrap }); }); }
 
   byId('profile-select').addEventListener('change', function () { var nextProfile = this.value; closePlayer(); closeDetail(); preferences.active = nextProfile; save(); loadSection(state.section); });
-  byId('header-search').addEventListener('click', function (event) { event.preventDefault(); state.focusSearch = true; if (state.section === 'home' && byId('catalog-search')) { state.focusSearch = false; byId('catalog-search').focus(); byId('catalog-search').scrollIntoView({ block: 'center' }); } else navigate('home'); });
+  byId('header-search').addEventListener('click', function (event) { event.preventDefault(); if (state.reference) { state.reference.focusSearch(); return; } state.focusSearch = true; if (state.section === 'home' && byId('catalog-search')) { state.focusSearch = false; byId('catalog-search').focus(); byId('catalog-search').scrollIntoView({ block: 'center' }); } else navigate('home'); });
   function updateClock() { var now = new Date(); byId('header-clock').textContent = (now.getHours() < 10 ? '0' : '') + now.getHours() + ':' + (now.getMinutes() < 10 ? '0' : '') + now.getMinutes(); }
   updateClock(); window.setInterval(updateClock, 30000);
   byId('login-form').addEventListener('submit', function (event) { event.preventDefault(); var password = byId('password'); var submit = this.querySelector('button'); submit.disabled = true; byId('login-error').textContent = ''; window.fetch('/api/login', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: password.value }) }).then(function (response) { return response.json().then(function (data) { if (!response.ok || !data.authenticated) throw new Error(data.error || 'La clave no es correcta.'); password.value = ''; byId('login').hidden = true; setBackgroundInert(false); return bootstrap(); }); }).catch(function (error) { byId('login-error').textContent = error.message; password.focus(); }).then(function () { submit.disabled = false; }); });
+  byId('episode-picker-toggle').addEventListener('click', toggleEpisodePicker);
+  byId('episode-picker-close').addEventListener('click', function () { closeEpisodePicker(); });
+  byId('next-episode').addEventListener('click', playNextEpisode);
+  byId('seek-back').addEventListener('click', function () { seekBy(-10); });
+  byId('seek-forward').addEventListener('click', function () { seekBy(10); });
+  byId('playback-speed').addEventListener('change', function () {
+    if (!state.playing || byId('speed-label').hidden) return;
+    var speed = Number(this.value);
+    if ([0.75, 1, 1.25, 1.5, 2].indexOf(speed) !== -1) video.playbackRate = speed;
+  });
   byId('player-close').addEventListener('click', closePlayer); byId('player-toggle').addEventListener('click', function () { if (video.paused) beginPlayback(); else video.pause(); }); byId('player-retry').addEventListener('click', retryPlayback); byId('channel-previous').addEventListener('click', function () { changeChannel(-1); }); byId('channel-next').addEventListener('click', function () { changeChannel(1); });
   byId('player-fullscreen').addEventListener('click', function () { var target = byId('player'); var method = target.requestFullscreen || target.webkitRequestFullscreen; if (method) { var result = method.call(target); if (result && result.catch) result.catch(function () { playerStatus('Usa la opción de pantalla completa del navegador.'); }); } else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen(); else playerStatus('Este navegador no permite activar pantalla completa.'); });
   byId('quality').addEventListener('change', function () { if (state.hls) state.hls.currentLevel = Number(this.value); }); byId('audio-track').addEventListener('change', function () { if (state.hls) state.hls.audioTrack = Number(this.value); else if (video.audioTracks) for (var i = 0; i < video.audioTracks.length; i++) video.audioTracks[i].enabled = i === Number(this.value); }); byId('subtitle-track').addEventListener('change', function () { if (state.hls && state.hls.subtitleTracks.length) { state.hls.subtitleTrack = Number(this.value); state.hls.subtitleDisplay = Number(this.value) >= 0; } else for (var i = 0; i < video.textTracks.length; i++) video.textTracks[i].mode = i === Number(this.value) ? 'showing' : 'disabled'; });
   video.addEventListener('loadedmetadata', function () { if (!state.playing) return; var record = progress(state.playing.item); if (record && record.position > 10 && isFinite(video.duration) && record.position < video.duration - 15) { try { video.currentTime = record.position; } catch (_) {} } if (!state.hls && video.audioTracks && video.audioTracks.length > 1) { var select = byId('audio-track'); clear(select); for (var i = 0; i < video.audioTracks.length; i++) option(select, video.audioTracks[i].label || video.audioTracks[i].language || 'Audio ' + (i + 1), String(i)); byId('audio-label').hidden = false; } });
-  video.addEventListener('playing', function () { if (!state.playing || state.playing.failed) return; playerStatus(''); byId('player-retry').hidden = true; }); video.addEventListener('waiting', function () { if (state.playing && !state.playing.failed) playerStatus('Cargando señal…'); }); video.addEventListener('stalled', function () { if (state.playing && !state.playing.failed) playerStatus('La señal tarda en responder.'); }); video.addEventListener('pause', function () { writeProgress(true); }); video.addEventListener('timeupdate', function () { writeProgress(false); }); video.addEventListener('ended', function () { writeProgress(true); playerStatus('Reproducción terminada.'); });
+  video.addEventListener('playing', function () { if (!state.playing || state.playing.failed) return; playerStatus(''); byId('player-retry').hidden = true; }); video.addEventListener('waiting', function () { if (state.playing && !state.playing.failed) playerStatus('Cargando señal…'); }); video.addEventListener('stalled', function () { if (state.playing && !state.playing.failed) playerStatus('La señal tarda en responder.'); }); video.addEventListener('pause', function () { writeProgress(true); }); video.addEventListener('timeupdate', function () { writeProgress(false); }); video.addEventListener('ended', function () { writeProgress(true); playerStatus('Reproducción terminada.'); var next = byId('next-episode'); if (!next.hidden && !next.disabled && byId('episode-picker').hidden) next.focus(); });
   video.addEventListener('error', function () { if (!state.playing || state.playing.failed || !video.getAttribute('src')) return; var code = video.error && video.error.code; playbackError(requestError(code === 3 || code === 4 ? 'La fuente o sus códecs no son compatibles con este navegador.' : 'La conexión con la señal se interrumpió.', code === 3 ? 'UNSUPPORTED_FORMAT' : code === 4 ? 'UNSUPPORTED_SOURCE' : 'MEDIA_NETWORK_ERROR')); });
   window.addEventListener('hashchange', function () { if (state.boot) loadSection(window.location.hash.slice(1)); }); document.addEventListener('keydown', handleKey); window.addEventListener('pagehide', function () { writeProgress(true); stopHero(); }); document.addEventListener('visibilitychange', function () { if (document.hidden) writeProgress(true); });
   window.fetch('/api/session', { credentials: 'same-origin' }).then(function (response) { if (!response.ok) throw new Error(); return response.json(); }).then(function (data) { if (data.authenticated) bootstrap(); else showLogin(); }).catch(function () { mountProfiles(); mountNav(); empty(view, 'No hay conexión con TVVIDAA', 'Comprueba tu conexión y vuelve a cargar la página.'); });

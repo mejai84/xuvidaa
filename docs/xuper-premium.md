@@ -21,9 +21,8 @@ equivalencia completa con Electron ni comparación píxel a píxel de su ejecuci
   existente. La compatibilidad de códecs depende del navegador/televisor.
 - Guía y señales alternativas cuando el proveedor las entrega. Selección de
   calidad, audio y subtítulos cuando el medio la permite.
-- El proveedor denominado `xuper_premium` permanece **pendiente de verificación**:
-  no se conoce una API autorizada ni se han validado suscripción y credenciales.
-  El nombre del módulo no concede acceso a contenido de pago.
+- El conector HTTPS de Xuper se habilita solo para una fuente compatible
+  y autorizada que el operador configure en el servidor.
 - YouTube Music abre su sitio oficial. No se extraen sus flujos de audio.
 - Descargas, transcodificación MKV/AVI, integración con archivos/carpetas del
   escritorio, ventana siempre visible y funciones nativas de Electron no se
@@ -35,6 +34,36 @@ Para investigar el catálogo de Magis/Xuper, sin presumir acceso al servicio, se
 
 El nuevo formato `magis-metadata` es un adaptador para un JSON HTTPS **exportado con autorización** que conserve la estructura de datos del port comunitario. Permite mostrar películas, series y episodios, sin extraer credenciales, iniciar sesión en Magis ni resolver streams. La interfaz indica «Solo catálogo» cuando no existe reproducción. Se configura con `authorized: true` en `XUPER_PROVIDERS_JSON`; ver [investigación REA](rea-magis-vod.md). **No equivale a tener acceso a películas premium de Magis.**
 
+## Catálogo Xuper de consulta
+
+En **Xuper** (`/xuper/#xuper`) se pueden consultar 610 fichas del 27 de octubre
+de 2026. Hay 296 películas, 304 fichas de series y 10 avances. En **IPTV →
+Mis proveedores**, la fila de Xuper sin conexión configurada ofrece el botón
+**Abrir catálogo Xuper**. El estado pendiente se refiere a la conexión con el
+servicio. La colección está fechada y no recibe las novedades de ese servicio.
+
+La búsqueda admite palabras en otro orden y sin tildes. Se puede filtrar por
+tipo y género. Al abrir una ficha de película o serie, **Buscar en mis
+proveedores** consulta por título las fuentes configuradas. Se muestra la
+procedencia de cada posible coincidencia para elegirla antes de reproducir.
+Las temporadas, los episodios y el permiso de reproducción dependen del
+proveedor elegido. Las fichas de referencia no incluyen videos ni episodios.
+
+La ruta de sesión `GET /api/xuper/reference` lee primero la copia local opcional
+`server/providers/xuper/reference.snapshot.json` incluida en la imagen privada.
+La aplicación solo acepta las fichas depuradas con la huella SHA-256 fijada en
+el código. Este archivo queda fuera del repositorio y de la carpeta web.
+Con la copia local se puede consultar el catálogo sin conectar con GitHub.
+Si se altera el archivo, la consulta falla y se debe restaurar la copia.
+
+Cuando falta la copia local, al primer uso se descarga el
+[índice público de webOS](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/webos/fidelity/data/portal.js)
+por HTTPS desde `raw.githubusercontent.com`. El servidor comprueba la huella
+SHA-256 de esa revisión, interpreta los datos sin ejecutar el archivo y conserva
+las fichas en memoria hasta reiniciar. No reenvía credenciales al descargar
+el índice. Si falla la descarga o la verificación se puede reintentar tras
+30 segundos. Las demás secciones siguen funcionando por separado.
+
 ## Proveedores incluidos
 
 - **Radio Browser:** mismo directorio publico del desktop; busca por pais y texto, guarda favoritos por UUID y reproduce la URL que entrega el proveedor.
@@ -42,11 +71,93 @@ El nuevo formato `magis-metadata` es un adaptador para un JSON HTTPS **exportado
 - **Internet Archive:** fuente heredada empaquetada, opt-in con XUPER_ENABLE_ARCHIVE=true; no reemplaza LaMovie.
 - **LaMovie:** proveedor activo de Videoteca en el desktop; se muestra como pendiente hasta verificar autorizacion e integracion permitida.
 - **YouMusic:** abre YouTube Music oficial.
-- **Portal Xuper/Magis:** pendiente de API autorizada y cuenta valida; no se migran sesiones ni claves del instalador.
+- **Xuper/Magis** usa un servicio HTTPS autorizado y compatible. El operador del servicio determina si requiere una cuenta.
 
 La tabla de evidencia y el detalle de cada mecanismo estan en [la auditoria REA](xuper-reference-audit.md).
 
 ## Configurar proveedores autorizados
+
+### Catálogo de películas y series
+
+En **IPTV → Mis proveedores**, el estado **Sin configurar** indica que falta una
+conexión de ese tipo. La ausencia del conector Xuper no afecta la lista privada
+M3U, Xtream ni los catálogos JSON. **Validar y actualizar** comprueba la fuente
+en el servidor. La validación de cada proveedor admite un intento por minuto.
+
+| Estado | Qué revisar |
+| --- | --- |
+| Por comprobar | El servidor leyó la configuración. Falta consultar el catálogo. |
+| Conectado | La consulta respondió. Comprueba las cantidades y los filtros si faltan títulos. |
+| Catálogo parcial | Una de las dos secciones falló. La otra sigue disponible. |
+| Acceso rechazado | El servicio externo respondió 401 o 403. Comprueba los permisos de la cuenta del proveedor. |
+| Configuración incompleta | Revisa las posiciones indicadas en la lista, empezando por 1. Un error de sintaxis del JSON completo impide leer esa lista. |
+| No disponible | Comprueba conectividad, TLS y formato de la respuesta. |
+
+Para una lista directa, el módulo admite `M3U_URL` en el entorno privado. Tiene
+prioridad sobre las variables Xtream en el módulo Xuper, requiere HTTPS y
+no reutiliza el catálogo guardado de otras cuentas. Déjala vacía si usas
+`M3U_BASE_URL`, `M3U_USERNAME` y `M3U_PASSWORD`.
+
+### Conector HTTPS opcional
+
+`xuper-http` es el contrato de integración de TVVIDAA para un servicio autorizado
+compatible. Requiere que el operador disponga de ese servicio. La existencia del
+adaptador no demuestra acceso al portal original ni valida sus licencias.
+Este ejemplo de una entrada de `XUPER_PROVIDERS_JSON` usa dominios ficticios.
+Conserva las otras entradas y agrega `authorization` solo en el servidor
+si el servicio requiere una cabecera de autorización.
+
+```json
+[
+  {
+    "id": "xuper_premium",
+    "name": "Catálogo autorizado",
+    "format": "xuper-http",
+    "authorized": true,
+    "baseUrl": "https://catalog.example/api/",
+    "streamHosts": ["video.example"]
+  }
+]
+```
+
+El identificador `xuper_premium` queda reservado para este formato. Un conector
+existente con otro identificador conserva sus favoritos. Cada operación usa GET
+bajo `baseUrl` y requiere JSON con `returnValue` igual a `true`.
+
+| Operación | Respuesta esperada |
+| --- | --- |
+| `home?root=movies` y `home?root=series` | `items` con `id`, `title` y tipo de contenido. Cada sección puede responder por separado. |
+| `search?value=texto` | `items` con el tipo de cada resultado, por ejemplo `movie` o `series`. |
+| `detail?contentId=ID` | `item` con el mismo ID, más `seasons` y `episodes` cuando correspondan. |
+| `resolve?contentId=ID` | `url` HTTPS directa de un host declarado, con formato compatible. Para un episodio se envía también `seriesContentId`. |
+
+La autorización de control nunca se envía al servidor de video. La caché de
+identificadores en el volumen existente permite recuperar favoritos tras un
+reinicio. Se separa por configuración y no almacena enlaces de reproducción.
+Para un archivo de metadatos usa `magis-metadata` con un ID diferente.
+
+#### Correspondencia con el cliente de webOS
+
+La [interfaz del cliente](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/webos/fidelity/js/app.js#L787-L828)
+usa Luna en el televisor. El [servicio local](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/webos/services/com.webosflux.xuptertv.fidelity.service/index.js#L483-L514)
+atiende las operaciones y gestiona la comunicación con el portal.
+El [diagrama de arquitectura](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/README.md#L318-L344)
+describe una sesión anónima entre esa aplicación y el portal. La autenticación
+del usuario de TVVIDAA y el acceso del VPS al servicio son independientes.
+Las cuatro operaciones anteriores corresponden a la [interfaz HTTP de desarrollo](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/tools/dev_service.mjs#L41-L53).
+En el VPS, `baseUrl` debe apuntar a un servicio HTTPS compatible y autorizado.
+Una URL de GitHub o la dirección del portal original no cumplen ese contrato.
+
+El [servicio de referencia](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/webos/services/com.webosflux.xuptertv.fidelity.service/magis.js#L1356-L1388)
+suele entregar `id` y `title`. Para admitir las [variantes del cliente](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/webos/fidelity/js/app.js#L291-L378),
+el adaptador también reconoce `vodId`, `programId`, `program_id` y `tmdb_id`,
+además de títulos como `programName` y `programTitle`. Siempre comprueba
+que el identificador del detalle coincida con el solicitado. Si un episodio
+tiene un identificador válido y carece de título, se muestra con su número.
+El catálogo solo incluye metadatos. Los enlaces para reproducir se solicitan
+por separado mediante `resolve`.
+
+### Otras fuentes
 
 La configuración actual `M3U_BASE_URL`, `M3U_USERNAME`, `M3U_PASSWORD` y
 `M3U_TYPE` se reutiliza sin modificarla. El módulo puede leer
