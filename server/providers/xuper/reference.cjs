@@ -1,12 +1,17 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { readFile } = require('node:fs/promises');
+const path = require('node:path');
 const { fetchText } = require('./safe-http.cjs');
 
 // The same public, dated index is bundled by both desktop and TV clients.
 // Pin the exact bytes, parse as inert data and never import third-party code.
 const SOURCE = 'https://raw.githubusercontent.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/webos/fidelity/data/portal.js';
 const DIGEST = '13dceb480fc5c3a4bbbbb01450219500b7f2821f7ef7edf1cfd9a932cb97f59c';
+// Only the sanitized, fixed snapshot can be packaged with a private build.
+const SNAPSHOT = path.join(__dirname, 'reference.snapshot.json');
+const SNAPSHOT_DIGEST = '858c32a8ec668dd220ce33b2621cd68f1b81acb6435fc41705f1c3d9296aeaa7';
 const genreNames = {
   Adventure: 'Aventura', Action: 'Acción', Comedy: 'Comedia', Animation: 'Animación',
   Thriller: 'Suspenso', Family: 'Familia', Fantasy: 'Fantasía', Cartoon: 'Dibujos animados',
@@ -52,15 +57,32 @@ function cleanIndex(data) {
   return { date: data.generatedAt.slice(0, 10), catalogOnly: true, items };
 }
 
-function createReference(fetch = fetchText, now = Date.now) {
+async function readBundled() {
+  try { return await readFile(SNAPSHOT); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function createReference(fetch = fetchText, now = Date.now, read = readBundled) {
+  async function load() {
+    const data = await read();
+    if (data !== null) {
+      // Do not silently replace a damaged local file with a remote response.
+      if (createHash('sha256').update(data).digest('hex') !== SNAPSHOT_DIGEST) throw new Error('INVALID_SNAPSHOT');
+      return JSON.parse(data.toString('utf8'));
+    }
+    return parseIndex(await fetch(SOURCE, {
+      allowedHosts: ['raw.githubusercontent.com'], maxBytes: 600000, timeout: 12000
+    }));
+  }
   let cached, pending, retryAfter = 0;
   return async function loadReference() {
     if (cached) return cached;
     if (pending) return pending;
     if (now() < retryAfter) throw new Error('REFERENCE_UNAVAILABLE');
-    pending = Promise.resolve().then(() => fetch(SOURCE, {
-      allowedHosts: ['raw.githubusercontent.com'], maxBytes: 600000, timeout: 12000
-    })).then(parseIndex).then(data => (cached = data)).catch(() => {
+    pending = load().then(data => (cached = data)).catch(() => {
       retryAfter = now() + 30000;
       throw new Error('REFERENCE_UNAVAILABLE');
     }).finally(() => { pending = null; });

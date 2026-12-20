@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 server/.cache/
+server/providers/xuper/reference.snapshot.json
 *.pem
 *.key
 *.p12

@@ -55,7 +55,14 @@ procedencia de cada posible coincidencia para elegirla antes de reproducir.
 Las temporadas, los episodios y el permiso de reproducción dependen del
 proveedor elegido. Las fichas de referencia no incluyen videos ni episodios.
 
-La ruta de sesión `GET /api/xuper/reference` descarga al primer uso el
+La ruta de sesión `GET /api/xuper/reference` lee primero la copia local opcional
+`server/providers/xuper/reference.snapshot.json` incluida en la imagen privada.
+La aplicación solo acepta las fichas depuradas con la huella SHA-256 fijada en
+el código. Este archivo queda fuera del repositorio y de la carpeta web.
+Con la copia local se puede consultar el catálogo sin conectar con GitHub.
+Si se altera el archivo, la consulta falla y se debe restaurar la copia.
+
+Cuando falta la copia local, al primer uso se descarga el
 [índice público de webOS](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/webos/fidelity/data/portal.js)
 por HTTPS desde `raw.githubusercontent.com`. El servidor comprueba la huella
 SHA-256 de esa revisión, interpreta los datos sin ejecutar el archivo y conserva
