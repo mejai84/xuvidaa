@@ -71,18 +71,20 @@ async function fetchText(raw, options = {}) {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      if (error) reject(new Error('PROVIDER_FETCH_FAILED'));
+      if (error) reject(new Error(error.message === 'PROVIDER_AUTH_FAILED' ? 'PROVIDER_AUTH_FAILED' : 'PROVIDER_FETCH_FAILED'));
       else resolve(value);
     };
     const request = (options.request || https.request)(url, {
-      method: 'GET', lookup, rejectUnauthorized: true,
+      method: 'GET', lookup, agent: false, rejectUnauthorized: true,
       headers: { 'User-Agent': 'TVVIDAA-Xuper/1.0', 'Accept-Encoding': 'identity', ...(options.headers || {}) }
     }, (response) => {
       // Redirects deliberately do not carry credentials to another origin.
       if (response.statusCode < 200 || response.statusCode >= 300 ||
           (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity') ||
           Number(response.headers['content-length'] || 0) > maxBytes) {
-        response.resume(); request.destroy(); finish(new Error('PROVIDER_FETCH_FAILED')); return;
+        const denied = response.statusCode === 401 || response.statusCode === 403;
+        finish(new Error(denied ? 'PROVIDER_AUTH_FAILED' : 'PROVIDER_FETCH_FAILED'));
+        response.resume(); request.destroy(); return;
       }
       const chunks = [];
       let size = 0;

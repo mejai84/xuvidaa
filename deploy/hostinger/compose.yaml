@@ -35,6 +35,7 @@ services:
       IPTV_COUNTRY: ${IPTV_COUNTRY:-CO}
       IPTV_LANG: ${IPTV_LANG:-spa}
       IPTV_EXCLUDE_NSFW: ${IPTV_EXCLUDE_NSFW:-true}
+      M3U_URL: ${M3U_URL:-}
       M3U_BASE_URL: ${M3U_BASE_URL:-}
       M3U_USERNAME: ${M3U_USERNAME:-}
       M3U_PASSWORD: ${M3U_PASSWORD:-}

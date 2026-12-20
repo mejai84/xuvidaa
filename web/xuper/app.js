@@ -79,7 +79,7 @@
   }
   function requestError(message, code, status) { var error = new Error(message); error.code = /^[A-Z][A-Z0-9_]{0,63}$/.test(code || '') ? code : ''; error.status = Number(status) || 0; return error; }
   function recoverableError(error) {
-    if (/^(?:UNSUPPORTED_FORMAT|UNSUPPORTED_SOURCE|UNSUPPORTED_BROWSER|INVALID_STREAM|INVALID_INPUT|INVALID_METHOD|NOT_FOUND|CONTENT_NOT_FOUND|STREAM_NOT_FOUND|PROVIDER_NOT_CONFIGURED|MEDIA_NOT_CONFIGURED|AUTH_REQUIRED)$/.test(error.code || '')) return false;
+    if (/^(?:UNSUPPORTED_FORMAT|UNSUPPORTED_SOURCE|UNSUPPORTED_BROWSER|INVALID_STREAM|INVALID_INPUT|INVALID_METHOD|NOT_FOUND|CONTENT_NOT_FOUND|STREAM_NOT_FOUND|PROVIDER_NOT_CONFIGURED|MEDIA_NOT_CONFIGURED|PROVIDER_AUTH_FAILED|AUTH_REQUIRED)$/.test(error.code || '')) return false;
     return !error.status || error.status === 408 || error.status === 429 || error.status >= 500;
   }
   function confirmedRestriction(item) {
@@ -102,6 +102,9 @@
   function loadSection(section, reset) {
     if (!TITLES[section]) section = 'home';
     closePlayer(); closeDetail(); stopHero(); state.section = section; state.seq++; if (reset !== false) { state.q = ''; state.category = ''; state.country = ''; state.page = 1; }
+    if (state.provider !== 'all' && !state.providers.some(function (p) {
+      return p.id === state.provider && availableForSection(p);
+    })) state.provider = 'all';
     mountNav(); clear(view); announce(''); document.title = TITLES[section] + ' · Xuper Premium';
     if (section === 'settings' || section === 'providers') { renderSettings(section === 'providers'); focusFirst(); return; }
     if (section === 'favorites' || section === 'history' || section === 'lists') { renderLibrary(); focusFirst(); return; }
@@ -137,9 +140,18 @@
       if (!reducedMotion()) state.heroTimer = window.setInterval(rotate, 10000);
     }
   }
+  function availableForSection(provider) {
+    if (!provider.configured) return false;
+    var sections = provider.sections || [];
+    if (state.section === 'home' || !sections.length) return true;
+    if (['kids', 'anime', 'videoteca'].indexOf(state.section) >= 0) {
+      return sections.indexOf('movies') >= 0 || sections.indexOf('series') >= 0;
+    }
+    return sections.indexOf(state.section) >= 0;
+  }
   function renderFilters(parent, categories, countries) {
     var form = node('form', 'filters'); var input = node('input'); input.type = 'search'; input.id = 'catalog-search'; input.placeholder = 'Título, canal o emisora'; input.maxLength = 120; input.value = state.q; form.appendChild(field('Buscar en el catálogo', input, 'search-field'));
-    var providers = node('select'); providers.id = 'catalog-provider'; option(providers, 'Todos los proveedores', 'all'); state.providers.filter(function (p) { return p.configured; }).forEach(function (p) { option(providers, p.name, p.id); }); providers.value = state.provider; form.appendChild(field('Proveedor', providers));
+    var providers = node('select'); providers.id = 'catalog-provider'; option(providers, 'Todos los proveedores', 'all'); state.providers.filter(availableForSection).forEach(function (p) { option(providers, p.name, p.id); }); providers.value = state.provider; form.appendChild(field('Proveedor', providers));
     var country;
     if (state.section === 'radio' && countries && countries.length) { country = node('select'); country.id = 'catalog-country'; option(country, 'Todos los países', ''); countries.forEach(function (c) { var value = typeof c === 'string' ? c : c.id || c.code || c.name; option(country, typeof c === 'string' ? c : c.name || value, value); }); country.value = state.country; form.appendChild(field('País', country)); }
     var submit = node('button', 'button primary', 'Buscar'); submit.type = 'submit'; form.appendChild(submit);
@@ -150,13 +162,13 @@
   function renderCatalog() {
     stopHero(); var seq = ++state.seq; var section = state.section; var previousFocus = document.activeElement && document.activeElement.id; clear(view); view.appendChild(node('div', 'loading', 'Cargando catálogo…')); view.setAttribute('aria-busy', 'true');
     api('catalog', { section: section, provider: state.provider, q: state.q, category: state.category, country: state.country, page: state.page, pageSize: 48 }).then(function (data) {
-      if (seq !== state.seq) return; state.items = (data.items || []).filter(validItem); if (section === 'live') state.liveItems = state.items.slice(); clear(view); view.removeAttribute('aria-busy'); announce((data.stale ? 'Catálogo guardado: puede estar desactualizado. ' : '') + (data.warning || ''));
+      if (seq !== state.seq) return; if (data.providers) state.providers = data.providers; state.items = (data.items || []).filter(validItem); if (section === 'live') state.liveItems = state.items.slice(); clear(view); view.removeAttribute('aria-busy'); announce((data.stale ? 'Catálogo guardado: puede estar desactualizado. ' : '') + (data.warning || ''));
       if (section !== 'home') view.appendChild(heading(TITLES[section], section === 'live' ? 'Canales de tus proveedores autorizados.' : section === 'radio' ? 'Emisoras disponibles en tus listas.' : section === 'music' ? 'Tu biblioteca musical autorizada.' : '', Number(data.total) || 0));
       if (section === 'home' && state.items.length && !state.q && !state.category) { view.appendChild(node('h1', 'sr-only', 'Destacados')); renderMosaic(view, state.items); }
       else if (section === 'home' && !state.items.length) { var hero = node('section', 'hero hero-empty'); var copy = node('div', 'hero-copy'); copy.appendChild(node('span', 'hero-kicker', 'Xuper Premium')); copy.appendChild(node('h1', '', 'Todo tu entretenimiento. En un solo lugar.')); copy.appendChild(node('p', '', 'Películas, series, TV en vivo, radio y música de los proveedores que tengas autorizados.')); copy.appendChild(button('Ver mis proveedores', function () { navigate('providers'); }, 'primary')); hero.appendChild(copy); view.appendChild(hero); }
       renderFilters(view, data.categories || [], data.countries || []);
       if (section === 'music') { var official = node('div', 'notice'); official.appendChild(node('span', '', 'YouTube Music está disponible a través de su servicio oficial. ')); var link = node('a', '', 'Abrir YouTube Music'); link.href = 'https://music.youtube.com/'; link.target = '_blank'; link.rel = 'noopener noreferrer'; official.appendChild(link); view.appendChild(official); }
-      if (!state.items.length) empty(view, state.q ? 'No encontramos resultados' : 'Todavía no hay contenido disponible', state.q ? 'Prueba otro título o elige un proveedor diferente.' : 'El catálogo aparecerá cuando un proveedor autorizado esté configurado y responda. Revisa el estado de tus proveedores para continuar.', { label: 'Revisar proveedores', run: function () { navigate('providers'); } });
+      if (!state.items.length) empty(view, state.q ? 'No encontramos resultados' : 'Todavía no hay contenido disponible', state.q ? 'Prueba otro título o elige un proveedor diferente.' : 'Revisa los proveedores de películas y series y el filtro seleccionado.', { label: 'Revisar proveedores', run: function () { navigate('providers'); } });
       else if (section === 'home' && !state.q && !state.category) { var records = profile().history.filter(function (r) { return r.position > 10 && (!r.duration || r.position < r.duration - 30); }); shelf(view, 'Continuar viendo', records.slice(0, 12)); var movies = state.items.filter(function (i) { return i.type === 'movie'; }); var series = state.items.filter(function (i) { return i.type === 'series'; }); shelf(view, 'Películas para ti', movies.slice(0, 18)); shelf(view, 'Series para seguir', series.slice(0, 18)); shelf(view, 'Tu selección', state.items.filter(function (i) { return i.type !== 'movie' && i.type !== 'series'; }).slice(0, 18)); }
       else { var grid = node('div', 'media-grid'); state.items.forEach(function (item) { grid.appendChild(mediaCard(item)); }); view.appendChild(grid); }
       if (data.hasMore || state.page > 1) { var paging = node('div', 'pagination'); var prev = button('Anterior', function () { state.page--; renderCatalog(); }, 'quiet'); prev.disabled = state.page === 1; paging.appendChild(prev); paging.appendChild(node('span', '', 'Página ' + state.page)); var next = button('Siguiente', function () { state.page++; renderCatalog(); }, ''); next.disabled = !data.hasMore; paging.appendChild(next); view.appendChild(paging); }
@@ -178,7 +190,54 @@
   }
   function renderSettings(providersOnly) {
     clear(view); view.appendChild(heading(providersOnly ? 'Mis proveedores IPTV' : 'Configuración', providersOnly ? 'Conexiones y catálogos autorizados.' : 'Personaliza la experiencia de este navegador.'));
-    var list = node('div', 'provider-list'); state.providers.forEach(function (provider) { var row = node('article', 'provider-row'); var info = node('div'); info.appendChild(node('h3', '', text(provider.name, 100))); var labels = { configured: 'Configurado', ready: 'Disponible', available: 'Disponible', disabled: 'Desactivado', unconfigured: 'Sin configurar', pending_verification: 'Pendiente de verificación', unavailable: 'No disponible', stale: 'Catálogo guardado', error: 'Conexión no disponible' }; info.appendChild(node('span', 'provider-state', labels[provider.status] || (provider.configured ? 'Configurado' : 'Sin configurar'))); info.appendChild(node('p', '', text(provider.message || (provider.configured ? 'Valida la conexión actualizando el catálogo.' : 'Requiere configuración autorizada en el servidor.'), 600))); if (provider.format) info.appendChild(node('p', '', 'Formato: ' + text(provider.format, 50))); row.appendChild(info); if (provider.configured) row.appendChild(button('Validar y actualizar', function (event) { var b = event.currentTarget; b.disabled = true; b.textContent = 'Validando…'; api('refresh', { providerId: provider.id }, 'POST').then(function (result) { announce(result.message || result.warning || 'Catálogo actualizado.'); return api('providers'); }).then(function (data) { state.providers = data.providers || state.providers; renderSettings(providersOnly); }).catch(function (error) { announce(error.message); b.disabled = false; b.textContent = 'Validar y actualizar'; }); }, '', 'refresh')); list.appendChild(row); }); view.appendChild(list);
+    var labels = {
+      configured: 'Por comprobar', connected: 'Conectado', ready: 'Disponible', available: 'Disponible',
+      disabled: 'Desactivado', unconfigured: 'Sin configurar', not_configured: 'Sin configurar',
+      invalid_config: 'Configuración incompleta', auth_failed: 'Acceso rechazado', partial: 'Catálogo parcial',
+      pending_verification: 'Pendiente de verificación', unavailable: 'No disponible',
+      stale: 'Catálogo guardado', error: 'Conexión no disponible', official_link: 'Sitio oficial'
+    };
+    var list = node('div', 'provider-list');
+    state.providers.forEach(function (provider) {
+      var row = node('article', 'provider-row');
+      var info = node('div');
+      info.appendChild(node('h3', '', text(provider.name, 100)));
+      var badge = node('span', 'provider-state');
+      var message = node('p');
+      function updateInfo(current) {
+        badge.textContent = labels[current.status] || (current.configured ? 'Configurado' : 'Sin configurar');
+        message.textContent = text(current.message || (current.status === 'connected' ?
+          'El proveedor respondió correctamente.' : 'Puedes comprobar la conexión actualizando el catálogo.'), 600);
+      }
+      updateInfo(provider);
+      info.appendChild(badge);
+      info.appendChild(message);
+      if (provider.format && provider.format !== 'unverified') info.appendChild(node('p', '', 'Formato: ' + text(provider.format, 50)));
+      row.appendChild(info);
+      if (provider.configured) row.appendChild(button('Validar y actualizar', function (event) {
+        var b = event.currentTarget;
+        var seq = state.seq;
+        b.disabled = true;
+        b.textContent = 'Validando…';
+        api('refresh', { providerId: provider.id }, 'POST').then(function (result) {
+          if (seq !== state.seq) return;
+          state.providers = result.providers || state.providers;
+          updateInfo(result.provider || provider);
+          announce(result.warning || result.message || 'Catálogo actualizado.');
+        }).catch(function (error) {
+          if (seq !== state.seq) return;
+          announce(error.message);
+          if (error.code === 'PROVIDER_AUTH_FAILED' || error.code === 'PROVIDER_UNAVAILABLE') {
+            provider = state.providers.filter(function (p) { return p.id === provider.id; })[0] || provider;
+            provider.status = error.code === 'PROVIDER_AUTH_FAILED' ? 'auth_failed' : 'unavailable';
+            provider.message = error.message;
+            updateInfo(provider);
+          }
+        }).then(function () { b.disabled = false; b.textContent = 'Validar y actualizar'; });
+      }, '', 'refresh'));
+      list.appendChild(row);
+    });
+    view.appendChild(list);
     var help = node('div', 'notice'); help.appendChild(node('p', '', 'M3U, M3U8, Xtream y JSON: el administrador añade las listas autorizadas en la configuración privada del servidor. Las claves y las direcciones privadas no se guardan en este navegador.')); help.appendChild(node('p', '', 'Xuper Premium necesita un servicio y una suscripción verificables. El portable no proporciona una licencia de acceso a contenido.')); view.appendChild(help);
     if (providersOnly) return;
     var shortcuts = node('div', 'actions'); shortcuts.appendChild(button('Mis listas', function () { navigate('lists'); }, '', 'folder')); shortcuts.appendChild(button('Favoritos', function () { navigate('favorites'); }, '', 'heart')); view.appendChild(shortcuts);
