@@ -4,7 +4,8 @@ const { createRegistry, ID, SECTIONS } = require('../../providers/xuper/adapters
 const { validateUrl } = require('../../providers/xuper/safe-http.cjs');
 const defaultMediaRegistry = require('../media-registry.cjs');
 
-const ACTIONS = new Set(['bootstrap', 'catalog', 'detail', 'resolve', 'providers', 'refresh', 'guide']);
+const { createReference } = require('../../providers/xuper/reference.cjs');
+const ACTIONS = new Set(['reference', 'bootstrap', 'catalog', 'detail', 'resolve', 'providers', 'refresh', 'guide']);
 const SECTION_TYPES = { movies: 'movie', series: 'series', live: 'live', radio: 'radio', music: 'music' };
 const normalize = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const list = (value) => Array.isArray(value) ? value : [];
@@ -18,6 +19,7 @@ function createXuperApi(options = {}) {
   const refreshes = new Map();
   const secrets = providers.flatMap((provider) => provider.secrets || []);
   const now = options.now || Date.now;
+  const reference = options.reference || createReference(options.fetchText, now);
 
   function publicId(value) {
     const id = String(value || '');
@@ -224,6 +226,10 @@ function createXuperApi(options = {}) {
         while (limits.size > 4096) limits.delete(limits.keys().next().value);
       }
 
+      if (action === 'reference') {
+        try { return ok(res, await reference()); }
+        catch (_) { return fail(res, 503, 'No se pudo cargar la copia del catálogo. Vuelve a intentarlo en 30 segundos.', 'REFERENCE_UNAVAILABLE'); }
+      }
       if (action === 'bootstrap') return ok(res, { providers: providers.map(providerDto), capabilities: {
         sections: ['home', ...SECTIONS, 'kids', 'anime', 'videoteca'], profiles: 'device', favorites: 'device', history: 'device', playlists: 'device',
         providerAdministration: 'server_environment', epg: 'provider_json', downloads: false,
@@ -256,7 +262,10 @@ function createXuperApi(options = {}) {
         const providerId = boundedString(input.provider, 48, 'all');
         if (providerId !== 'all' && !providers.some((entry) => entry.id === providerId)) throw new Error('INVALID_INPUT');
         const searchText = boundedString(input.q, 120);
-        const query = normalize(searchText);
+        const words = value => normalize(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+        const query = words(searchText);
+        const terms = query.split(' ');
+        const matchesTerms = text => terms.every(term => term.length > 2 ? text.includes(term) : (' ' + text + ' ').includes(' ' + term + ' '));
         const category = boundedString(input.category, 128, 'all');
         const country = boundedString(input.country, 64, 'all');
         const page = integer(input.page, 1, 1000000);
@@ -284,16 +293,41 @@ function createXuperApi(options = {}) {
             return { provider, catalog, items: pool.filter((item) => item && publicId(item.id)).map((item) => card(item, provider)) };
           } catch (_) { return { provider, catalog: {}, items: [] }; }
         }));
-        let items = loaded.flatMap((result) => result.items);
-        if (query) items = items.filter((item) => normalize([item.title, item.synopsis, item.genre].join(' ')).includes(query));
+        // Keep results returned for translated titles by a remote search.
+        // Match local lists by words, including punctuation and year variants.
+        if (query) for (const result of loaded) {
+          if (result.catalog.searchApplied) continue;
+          result.items = result.items.filter(item => {
+            const text = words([item.title, item.synopsis, item.genre, item.year].join(' '));
+            return matchesTerms(text);
+          });
+        }
+        let items = loaded.flatMap(result => result.items);
         const categories = Array.from(new Set(items.map((item) => item.category).concat(loaded.flatMap((result) => list(result.catalog.categories).map((value) => cleanText(value, 128)))).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'es')).slice(0, 500);
         const countries = Array.from(new Set(items.map((item) => item.country).concat(loaded.flatMap((result) => list(result.catalog.countries).map((value) => cleanText(value, 64)))).filter(Boolean))).sort().slice(0, 300);
-        if (category && category !== 'all') items = items.filter((item) => normalize(item.category) === normalize(category));
-        if (country && country !== 'all') items = items.filter((item) => normalize(item.country) === normalize(country));
-        if (section === 'home' && !query) items = homeOrder(items);
-        const populated = loaded.filter(result => result.items.length || result.catalog.pagination);
-        const pagination = populated.length === 1 && populated[0].catalog.pagination;
-        const total = pagination ? number(pagination.total, items.length) : items.length;
+        // Remote catalogs already supplied the requested page. Slicing them
+        // again when mixed with a local list used to drop all subsequent pages.
+        const inScope = item => (!category || category === 'all' || normalize(item.category) === normalize(category)) &&
+          (!country || country === 'all' || normalize(item.country) === normalize(country));
+        const remote = loaded.filter(result => result.catalog.pagination);
+        const local = loaded.filter(result => !result.catalog.pagination);
+        items = local.flatMap(result => result.items).filter(inScope);
+        const order = rows => {
+          if (!query) return section === 'home' ? homeOrder(rows) : rows;
+          const ranked = rows.map(item => {
+            const title = words(item.title);
+            return { item, rank: title === query ? 0 : title.startsWith(query) ? 1 :
+              matchesTerms(title) ? 2 : 3 };
+          });
+          return ranked.sort((a, b) => a.rank - b.rank).map(row => row.item);
+        };
+        const remoteItems = remote.flatMap(result => result.items).filter(inScope);
+        const localPage = order(items).slice((page - 1) * pageSize, page * pageSize);
+        const pageItems = remote.length ? order(localPage.concat(remoteItems)) : localPage;
+        const total = items.length + remote.reduce((sum, result) =>
+          sum + Math.max(result.items.length, number(result.catalog.pagination.total, 0)), 0);
+        const hasMore = page * pageSize < items.length || remote.some(result => result.catalog.pagination.hasMore);
+        const pagination = !items.length && remote.length === 1 && remote[0].catalog.pagination;
         const warnings = loaded.filter((result) => (result.provider.configured || result.items.length) && (result.provider.message || result.catalog.warning)).map((result) => cleanText(result.provider.name, 100) + ': ' + cleanText(result.provider.message || result.catalog.warning, 400));
         if (!total && !query && category === 'all' && country === 'all' && ['home', 'movies', 'series', 'videoteca'].includes(section)) {
           const invalid = providers.find(p => p.id === 'provider_configuration');
@@ -303,10 +337,10 @@ function createXuperApi(options = {}) {
           }
         }
         if (!total && !warnings.length) warnings.push('No hay contenido disponible en esta sección de los proveedores configurados.');
-        return ok(res, { items: pagination ? items : items.slice((page - 1) * pageSize, page * pageSize), total,
+        return ok(res, { items: pageItems, total,
           page: pagination ? Math.max(1, number(pagination.page, page)) : page,
           pageSize: pagination ? Math.max(1, number(pagination.pageSize, pageSize, 100)) : pageSize,
-          hasMore: pagination ? !!pagination.hasMore : page * pageSize < total, categories, countries, providers: providers.map(providerDto),
+          hasMore, categories, countries, providers: providers.map(providerDto),
           stale: loaded.some((result) => result.catalog.stale), warning: warnings.join(' '), section });
       }
 

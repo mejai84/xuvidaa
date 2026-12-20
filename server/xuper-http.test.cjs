@@ -15,6 +15,7 @@ async function fixture(t, authenticated = true, handler) {
   await fs.writeFile(path.join(root, 'index.html'), 'TVVIDAA');
   await fs.writeFile(path.join(premiumRoot, 'index.html'), 'Xuper Premium');
   await fs.writeFile(path.join(premiumRoot, 'app.js'), 'window.premium=true;');
+  for (const file of ['reference.js', 'reference.css', 'episodes.js']) await fs.writeFile(path.join(premiumRoot, file), 'test');
   await fs.writeFile(path.join(premiumRoot, '.private'), 'SECRET');
   const calls = [];
   const server = createServer({
@@ -61,6 +62,11 @@ test('premium page and all module assets require the existing signed session', a
     assert.equal(result.headers.location, '/?next=/xuper/');
   }
   assert.equal((await f.request('/api/xuper/bootstrap')).status, 401);
+  assert.equal((await f.request('/api/xuper/reference')).status, 401);
+  for (const file of ['reference.js', 'reference.css', 'episodes.js']) {
+    assert.equal((await f.request('/xuper/' + file)).status, 303);
+    assert.equal((await f.request('/xuper/' + file, { headers: f.headers })).status, 200);
+  }
   assert.equal((await f.request('/')).body, 'TVVIDAA');
   assert.equal((await f.request('/xuper', { headers: f.headers })).status, 308);
   const page = await f.request('/xuper/', { headers: f.headers });
