@@ -9,6 +9,21 @@ const ROUTES = new Set(['home', 'search', 'detail', 'resolve']);
 const TTL = 60000;
 const upstreamId = value => typeof value === 'string' || Number.isSafeInteger(value)
   ? (/^[A-Za-z0-9][A-Za-z0-9._:-]{0,160}$/.test(String(value)) ? String(value) : '') : '';
+// Use the same identifier for lists, detail checks and restored favorites.
+// Never invent a positional ID or switch to a secondary ID if the first is invalid.
+const sourceId = raw => upstreamId(raw?.id ?? raw?.vodId ?? raw?.programId ?? raw?.program_id ?? raw?.tmdb_id);
+
+function contentType(raw, category) {
+  for (const value of [raw.type, raw.programType, raw.kind, raw.media_type]) {
+    if (typeof value !== 'string') continue;
+    const kind = value.trim().toLowerCase();
+    if (['teleplay', 'series', 'serie', 'tvshows', 'tv'].includes(kind)) return 'series';
+    if (['movie', 'movies', 'film', 'película', 'pelicula'].includes(kind)) return 'movie';
+  }
+  if (/\bseries?\b/i.test(category) || (Array.isArray(raw.episodes) && raw.episodes.length) ||
+      (Array.isArray(raw.seasons) && raw.seasons.length) || Number(raw.volumeCount || raw.volumnCount) > 1) return 'series';
+  return '';
+}
 
 function store(map, key, value, limit) {
   map.delete(key);
@@ -115,27 +130,49 @@ class XuperHttpAdapter {
     return result.trim().slice(0, max);
   }
 
-  card(raw, type, parent = '') {
-    const source = upstreamId(raw?.id);
+  // Project all supported card shapes onto the same allowlist before caching.
+  readRecord(raw, episodeIndex = -1) {
+    const source = sourceId(raw);
     if (!source) return null;
-    const title = this.text(raw.title || raw.name);
+    const number = Number(raw.number);
+    const episode = Number.isSafeInteger(number) && number > 0 ? number : episodeIndex + 1;
+    const title = this.text(raw.title || raw.name || raw.programName || raw.programTitle || raw.original_title) ||
+      (episodeIndex >= 0 ? 'Episodio ' + episode : '');
     if (!title) return null;
+    const category = this.text(raw.category || raw.section || raw.collection || raw.homeSection, 128);
+    const genres = raw.genres || raw.genre;
+    const genre = Array.isArray(genres) ? genres.map(g => typeof g === 'string' ? g : g?.name)
+      .filter(g => typeof g === 'string' && g.trim()).join(', ') : genres;
+    const release = this.text(raw.releaseDate || raw.releaseTime || raw.release_date, 10);
+    const minutes = Number(raw.runtimeMinutes ?? raw.runtime);
     const item = {
-      id: idFor(type, parent, source), type, title, category: this.text(raw.category, 128),
-      year: this.text(raw.year, 8), synopsis: this.text(raw.synopsis || raw.description, 4000), country: this.text(raw.country, 64),
-      genre: this.text(Array.isArray(raw.genres) ? raw.genres.filter(g => typeof g === 'string').join(', ') : raw.genre, 120),
-      duration: durationSeconds(raw.duration)
+      title, category, genre: this.text(genre, 120), country: this.text(raw.country || raw.originalCountry, 64),
+      year: this.text(raw.year || raw.release_year || raw.programYear || /^\d{4}/.exec(release)?.[0], 8),
+      synopsis: this.text(raw.synopsis || raw.description || raw.overview || raw.programUpdateContent, 4000),
+      duration: durationSeconds(raw.duration) || (Number.isFinite(minutes) && minutes > 0 && minutes < 6000 ? minutes * 60 : 0)
     };
     // The API separately validates artwork extension, URL policy and credentials.
-    for (const key of ['poster', 'backdrop']) {
-      const imageUrl = key === 'poster' ? raw.poster || raw.picture : raw.backdrop || raw.landscape;
+    const artwork = {
+      poster: raw.poster || raw.picture || raw.posterUrl || raw.poster_url || raw.programPoster || raw.programImage ||
+        raw.imageUrl || raw.image || raw.coverUrl || raw.cover || raw.poster_path,
+      backdrop: raw.backdrop || raw.landscape || raw.backdropUrl || raw.backdrop_url || raw.landscapeUrl ||
+        raw.landscape_url || raw.wideImage || raw.bannerImage || raw.backdrop_path
+    };
+    for (const [key, imageUrl] of Object.entries(artwork)) {
       if (typeof imageUrl !== 'string' || this.secrets.some(s => imageUrl.includes(s) || imageUrl.includes(encodeURIComponent(s)))) continue;
       try {
         const picture = validateUrl(imageUrl);
         if (!picture.search && /\.(?:png|jpe?g|webp|avif)$/i.test(picture.pathname)) item[key] = picture.href;
       } catch { /* Optional artwork. */ }
     }
-    if (type === 'episode') item.number = Math.max(1, Number(raw.number) || 1);
+    if (episodeIndex >= 0) item.number = episode;
+    return { source, type: contentType(raw, category), item };
+  }
+
+  card(record, type, parent = '') {
+    if (!record) return null;
+    const { source } = record;
+    const item = { ...record.item, id: idFor(type, parent, source), type };
     store(this.known, item.id, { source, parent, item }, 10000);
     return item;
   }
@@ -148,7 +185,7 @@ class XuperHttpAdapter {
       scopes.map(section => this.cached('home:' + section, force, () => this.list('home', { root: section })));
     const groups = await Promise.allSettled(requests);
     const catalog = { movies: [], series: [] };
-    const seen = new Set();
+    const seen = new Map();
     const missing = [];
     const denied = groups.some(group => group.status === 'rejected' && group.reason?.message === 'PROVIDER_AUTH_FAILED');
     for (const [index, group] of groups.entries()) {
@@ -156,14 +193,14 @@ class XuperHttpAdapter {
         missing.push(scopes[index] === 'series' ? 'series' : 'películas');
         continue;
       }
-      for (const raw of group.value) {
-        const kind = String(raw.type || raw.kind || '').toLowerCase();
-        const isSeries = ['teleplay', 'series', 'serie', 'tvshows'].includes(kind) ||
-          (!kind && (q ? root : scopes[index]) === 'series');
-        const item = this.card(raw, isSeries ? 'series' : 'movie');
-        if (!item || seen.has(item.id)) continue;
-        seen.add(item.id);
-        catalog[isSeries ? 'series' : 'movies'].push(item);
+      const fallback = (q ? root : scopes[index]) === 'series' ? 'series' : 'movie';
+      for (const record of group.value) {
+        const type = record.type || fallback;
+        const key = type + ':' + record.source;
+        if (seen.has(key)) continue;
+        const item = this.card(record, type);
+        seen.set(key, this.known.get(item.id));
+        catalog[type === 'series' ? 'series' : 'movies'].push(item);
       }
     }
     if (missing.length === groups.length) {
@@ -172,7 +209,7 @@ class XuperHttpAdapter {
         'No se pudo consultar el catálogo. Verifica la conexión y el formato de la respuesta.';
       throw new Error(denied ? 'PROVIDER_AUTH_FAILED' : 'PROVIDER_UNAVAILABLE');
     }
-    this.locators.remember([...seen].map(id => this.known.get(id)));
+    this.locators.remember([...seen.values()]);
     this.status = missing.length ? 'partial' : 'connected';
     this.message = missing.length ? 'No se pudo cargar la sección de ' + missing[0] +
       (denied ? '. El proveedor rechazó el acceso.' : '. Inténtalo de nuevo.') : '';
@@ -182,16 +219,10 @@ class XuperHttpAdapter {
 
   async list(route, params) {
     const response = await this.request(route, params);
-    // Cache only the typed, whitelisted catalog fields. Control replies may
-    // contain operational metadata which must never be returned as a card.
     const rows = records(response.items, 1000);
-    const valid = rows.filter(raw => raw && upstreamId(raw.id) && this.text(raw.title || raw.name));
+    const valid = rows.map(raw => this.readRecord(raw)).filter(Boolean);
     if (rows.length && !valid.length) throw new Error('INVALID_PROVIDER_RESPONSE');
-    return valid.map(raw => ({
-      id: raw.id, title: raw.title || raw.name, type: raw.type, kind: raw.kind, year: raw.year, synopsis: raw.synopsis || raw.description,
-      category: raw.category, country: raw.country, genre: raw.genre, genres: raw.genres, duration: raw.duration,
-      poster: raw.poster || raw.picture, backdrop: raw.backdrop || raw.landscape
-    }));
+    return valid;
   }
 
   async getItem(id) {
@@ -202,9 +233,11 @@ class XuperHttpAdapter {
     return this.cached('detail:' + id, false, async () => {
       if (ref.item.type !== 'episode') return this.detail(ref);
       const data = await this.request('detail', { contentId: ref.parent });
-      if (upstreamId(data.item?.id) !== ref.parent) return null;
-      const raw = records(data.episodes || [], 500).find(entry => upstreamId(entry?.id) === ref.source);
-      const item = this.card(raw, 'episode', ref.parent);
+      if (sourceId(data.item) !== ref.parent) return null;
+      const episodes = records(data.episodes || [], 500);
+      const index = episodes.findIndex(entry => sourceId(entry) === ref.source);
+      if (index === -1) return null;
+      const item = this.card(this.readRecord(episodes[index], index), 'episode', ref.parent);
       if (item) item.season = ref.item.season;
       return item;
     });
@@ -212,18 +245,18 @@ class XuperHttpAdapter {
 
   async detail(known) {
     const response = await this.request('detail', { contentId: known.source });
-    if (upstreamId(response.item?.id) !== known.source) throw new Error('INVALID_PROVIDER_RESPONSE');
-    const item = this.card(response.item, known.item.type) || (known.item.title ? known.item : null);
+    if (sourceId(response.item) !== known.source) throw new Error('INVALID_PROVIDER_RESPONSE');
+    const item = this.card(this.readRecord(response.item), known.item.type) || (known.item.title ? known.item : null);
     if (!item) return null;
     if (item.type !== 'series') return item;
     const declared = records(response.seasons || [], 40);
     const unique = new Map();
     for (const raw of declared) {
-      const season = upstreamId(raw?.id);
+      const season = sourceId(raw);
       if (season && !unique.has(season)) unique.set(season, Number(raw.number) || unique.size + 1);
     }
     if (!unique.has(known.source) && (!unique.size || response.episodes?.length)) {
-      const label = /\bS(\d+)\b/i.exec(String(response.item.alias || '')) || /\bT(\d+)\b/i.exec(String(response.item.title || ''));
+      const label = /\bS(\d+)\b/i.exec(String(response.item.alias || '')) || /\bT(\d+)\b/i.exec(item.title);
       unique.set(known.source, label ? Math.max(1, Number(label[1])) : 1);
     }
     const entries = [...unique.entries()].sort((a, b) => a[1] - b[1]);
@@ -231,10 +264,10 @@ class XuperHttpAdapter {
     for (let i = 0; i < entries.length; i += 3) {
       const batch = await Promise.all(entries.slice(i, i + 3).map(async ([season, number]) => {
         const data = season === known.source ? response : await this.request('detail', { contentId: season });
-        if (upstreamId(data.item?.id) !== season) throw new Error('INVALID_PROVIDER_RESPONSE');
+        if (sourceId(data.item) !== season) throw new Error('INVALID_PROVIDER_RESPONSE');
         const episodes = [];
-        for (const raw of records(data.episodes || [], 500)) {
-          const episode = this.card(raw, 'episode', season);
+        for (const [index, raw] of records(data.episodes || [], 500).entries()) {
+          const episode = this.card(this.readRecord(raw, index), 'episode', season);
           if (episode) { episode.season = number; episodes.push(episode); }
         }
         return { id: idFor('season', known.source, season), number, title: 'Temporada ' + number, episodes };

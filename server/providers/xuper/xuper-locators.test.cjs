@@ -69,6 +69,30 @@ test('favorites and playback resume with a fresh adapter without reopening the c
   assert.equal(calls.at(-1)[0], 'detail');
 });
 
+test('a saved episode with an alternate ID and no title is restored only under the same season', async t => {
+  const dir = tmp(t);
+  let parent = 's9';
+  const start = () => createRegistry({ M3U_CACHE_DIR: dir, MEDIA_TOKEN_SECRET: siteKey, XUPER_PROVIDERS_JSON: JSON.stringify([config]) }, {
+    fetchText: async raw => {
+      const url = new URL(raw);
+      const data = url.pathname.endsWith('/home') ? { items: [{ programId: 's9', programName: 'Sierra T9' }] } :
+        { item: { vodId: parent, programTitle: 'Sierra T9' }, episodes: [
+          { id: '../bad', number: 1 }, { program_id: 420, title: '', number: 12 }
+        ] };
+      return JSON.stringify({ returnValue: true, ...data });
+    }
+  }).find(p => p.id === config.id);
+  const initial = start();
+  const series = (await initial.load(false, { section: 'series' })).series[0];
+  const episodes = (await initial.getItem(series.id)).seasons[0].episodes;
+  assert.equal(episodes.length, 1);
+  const saved = await start().getItem(episodes[0].id);
+  assert.deepEqual([saved.title, saved.season, saved.number], ['Episodio 12', 9, 12]);
+  parent = 's8';
+  assert.equal(await start().getItem(saved.id), null);
+  await assert.rejects(start().getItem(series.id), /INVALID_PROVIDER_RESPONSE/);
+});
+
 test('cache is bounded, skips secret-like IDs and respects cache off', t => {
   const dir = tmp(t);
   const locators = new XuperLocators(dir, siteKey, config, config.streamHosts, ['testing-account-one'], 2);

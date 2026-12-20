@@ -57,6 +57,59 @@ test('an explicit Xuper connection replaces the unavailable entry and loads both
   assert.ok(calls.every(c => c[2] === portal.authorization));
 });
 
+test('the catalog accepts alternative program fields, keeps opaque IDs and discards private data', async () => {
+  const rows = [
+    { programId: 215, programName: 'Bosque', programType: 'movie', section: 'Cine', runtimeMinutes: 90,
+      release_date: '2024-04-11', overview: 'La montaña', originalCountry: 'Colombia', genres: ['Aventura', { name: 'Drama' }],
+      programPoster: 'https://art.example/bosque.jpg', landscapeUrl: 'https://art.example/fondo.webp',
+      streamUrl: 'https://video.example/f.mp4', headers: { cookie: 'sensitive-response' } },
+    { id: '215', title: 'Duplicada', type: 'movie' },
+    { id: '../bad', programId: 'ok', programName: 'Descartar ID inválido' },
+    { vodId: 'f2', original_title: 'Río', programYear: 2025, posterUrl: 'https://art.example/f.jpg?token=private-origin' }
+  ];
+  const { request } = setup([portal], async () => JSON.stringify({ returnValue: true, items: rows }));
+  const { data } = await request('catalog', { section: 'movies', provider: portal.id });
+  assert.deepEqual(data.items.map(x => x.title), ['Bosque', 'Río']);
+  const [movie, other] = data.items;
+  assert.match(movie.id, /^movie-[a-f0-9]{32}$/);
+  assert.deepEqual([movie.category, movie.year, movie.duration, movie.country, movie.genre, movie.synopsis],
+    ['Cine', '2024', 5400, 'Colombia', 'Aventura, Drama', 'La montaña']);
+  assert.equal(movie.poster, 'https://art.example/bosque.jpg');
+  assert.equal(movie.backdrop, 'https://art.example/fondo.webp');
+  assert.equal(other.year, '2025');
+  assert.equal(other.poster, '');
+});
+
+test('a mixed search can open a series and resolve an episode using different ID fields', async () => {
+  const calls = [];
+  const { request } = setup([portal], async raw => {
+    const url = new URL(raw);
+    calls.push([url.pathname, Object.fromEntries(url.searchParams)]);
+    const result = { returnValue: true };
+    if (url.pathname === '/api/search') result.items = [
+      { programId: 's4', programName: 'Isla T4', programType: 'teleplay' },
+      { vodId: 'f1', programTitle: 'Isla', programType: 'movie' },
+      { program_id: 's5', name: 'Isla Norte', volumnCount: 8 }
+    ];
+    if (url.pathname === '/api/detail') {
+      result.item = { program_id: 's4', programTitle: 'Isla T4', programUpdateContent: 'Temporada final' };
+      result.seasons = [{ vodId: 's4', number: 4 }];
+      result.episodes = [{ vodId: 32, programTitle: 'Capítulo dos', number: 2, duration: '00:43:00' }];
+    }
+    if (url.pathname === '/api/resolve') result.url = 'https://video.example/ep.mp4?sig=private-origin';
+    return JSON.stringify(result);
+  });
+  const { data } = await request('catalog', { section: 'series', q: 'Isla', provider: portal.id });
+  assert.deepEqual(data.items.map(x => x.title), ['Isla T4', 'Isla Norte']);
+  const detail = await request('detail', { providerId: portal.id, id: data.items[0].id });
+  assert.equal(detail.data.item.synopsis, 'Temporada final');
+  const episode = detail.data.seasons[0].episodes[0];
+  assert.deepEqual([episode.title, episode.season, episode.number, episode.duration], ['Capítulo dos', 4, 2, 2580]);
+  assert.match((await request('resolve', { providerId: portal.id, id: episode.id })).data.mediaUrl, /^\/api\/media\?token=/);
+  assert.deepEqual(calls, [['/api/search', { value: 'Isla' }], ['/api/detail', { contentId: 's4' }],
+    ['/api/resolve', { contentId: '32', seriesContentId: 's4' }]]);
+});
+
 test('a bad provider never suppresses a valid catalog or enables a reserved id with an unrelated format', async () => {
   for (const invalid of [{ ...portal, authorized: false }, { ...json, id: portal.id }, { ...portal, streamHosts: [] },
     { ...portal, baseUrl: 'http://control.example' }, { ...portal, baseUrl: 'https://127.0.0.1/' }, null]) {

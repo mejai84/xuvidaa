@@ -41,7 +41,7 @@ El nuevo formato `magis-metadata` es un adaptador para un JSON HTTPS **exportado
 - **Internet Archive:** fuente heredada empaquetada, opt-in con XUPER_ENABLE_ARCHIVE=true; no reemplaza LaMovie.
 - **LaMovie:** proveedor activo de Videoteca en el desktop; se muestra como pendiente hasta verificar autorizacion e integracion permitida.
 - **YouMusic:** abre YouTube Music oficial.
-- **Xuper/Magis** requiere una API autorizada y una cuenta válida del proveedor.
+- **Xuper/Magis** usa un servicio HTTPS autorizado y compatible. El operador del servicio determina si requiere una cuenta.
 
 La tabla de evidencia y el detalle de cada mecanismo estan en [la auditoria REA](xuper-reference-audit.md).
 
@@ -105,6 +105,27 @@ La autorización de control nunca se envía al servidor de video. La caché de
 identificadores en el volumen existente permite recuperar favoritos tras un
 reinicio. Se separa por configuración y no almacena enlaces de reproducción.
 Para un archivo de metadatos usa `magis-metadata` con un ID diferente.
+
+#### Correspondencia con el cliente de webOS
+
+La [interfaz del cliente](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/webos/fidelity/js/app.js#L787-L828)
+usa Luna en el televisor. El [servicio local](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/webos/services/com.webosflux.xuptertv.fidelity.service/index.js#L483-L514)
+atiende las operaciones y gestiona la comunicación con el portal.
+El [diagrama de arquitectura](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/README.md#L318-L344)
+describe una sesión anónima entre esa aplicación y el portal. La autenticación
+del usuario de TVVIDAA y el acceso del VPS al servicio son independientes.
+Las cuatro operaciones anteriores corresponden a la [interfaz HTTP de desarrollo](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/tools/dev_service.mjs#L41-L53).
+En el VPS, `baseUrl` debe apuntar a un servicio HTTPS compatible y autorizado.
+Una URL de GitHub o la dirección del portal original no cumplen ese contrato.
+
+El [servicio de referencia](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/webos/services/com.webosflux.xuptertv.fidelity.service/magis.js#L1356-L1388)
+suele entregar `id` y `title`. Para admitir las [variantes del cliente](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/webos/fidelity/js/app.js#L291-L378),
+el adaptador también reconoce `vodId`, `programId`, `program_id` y `tmdb_id`,
+además de títulos como `programName` y `programTitle`. Siempre comprueba
+que el identificador del detalle coincida con el solicitado. Si un episodio
+tiene un identificador válido y carece de título, se muestra con su número.
+El catálogo solo incluye metadatos. Los enlaces para reproducir se solicitan
+por separado mediante `resolve`.
 
 ### Otras fuentes
 
