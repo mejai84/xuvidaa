@@ -27,9 +27,8 @@ equivalencia completa con Electron ni comparación píxel a píxel de su ejecuci
   existente. La compatibilidad de códecs depende del navegador/televisor.
 - Guía y señales alternativas cuando el proveedor las entrega. Selección de
   calidad, audio y subtítulos cuando el medio la permite.
-- El proveedor denominado `xuper_premium` permanece **pendiente de verificación**:
-  no se conoce una API autorizada ni se han validado suscripción y credenciales.
-  El nombre del módulo no concede acceso a contenido de pago.
+- El conector HTTPS de Xuper se habilita solo para una fuente compatible
+  y autorizada que el operador configure en el servidor.
 - YouTube Music abre su sitio oficial. No se extraen sus flujos de audio.
 - Descargas, transcodificación MKV/AVI, integración con archivos/carpetas del
   escritorio, ventana siempre visible y funciones nativas de Electron no se
@@ -50,11 +49,72 @@ El nuevo formato `magis-metadata` es un adaptador para un JSON HTTPS **exportado
   LaMovie queda identificado como fuente del cliente de escritorio pendiente de
   una integración autorizada.
 - **YouMusic:** abre YouTube Music oficial.
-- **Portal Xuper/Magis:** pendiente de API autorizada y cuenta valida; no se migran sesiones ni claves del instalador.
+- **Xuper/Magis** requiere una API autorizada y una cuenta válida del proveedor.
 
 La tabla de evidencia y el detalle de cada mecanismo estan en [la auditoria REA](xuper-reference-audit.md).
 
 ## Configurar proveedores autorizados
+
+### Catálogo de películas y series
+
+En **IPTV → Mis proveedores**, el estado **Sin configurar** indica que falta una
+conexión de ese tipo. La ausencia del conector Xuper no afecta la lista privada
+M3U, Xtream ni los catálogos JSON. **Validar y actualizar** comprueba la fuente
+en el servidor. La validación de cada proveedor admite un intento por minuto.
+
+| Estado | Qué revisar |
+| --- | --- |
+| Por comprobar | El servidor leyó la configuración. Falta consultar el catálogo. |
+| Conectado | La consulta respondió. Comprueba las cantidades y los filtros si faltan títulos. |
+| Catálogo parcial | Una de las dos secciones falló. La otra sigue disponible. |
+| Acceso rechazado | El servicio externo respondió 401 o 403. Comprueba los permisos de la cuenta del proveedor. |
+| Configuración incompleta | Revisa las posiciones indicadas en la lista, empezando por 1. Un error de sintaxis del JSON completo impide leer esa lista. |
+| No disponible | Comprueba conectividad, TLS y formato de la respuesta. |
+
+Para una lista directa, el módulo admite `M3U_URL` en el entorno privado. Tiene
+prioridad sobre las variables Xtream en el módulo Xuper, requiere HTTPS y
+no reutiliza el catálogo guardado de otras cuentas. Déjala vacía si usas
+`M3U_BASE_URL`, `M3U_USERNAME` y `M3U_PASSWORD`.
+
+### Conector HTTPS opcional
+
+`xuper-http` es el contrato de integración de TVVIDAA para un servicio autorizado
+compatible. Requiere que el operador disponga de ese servicio. La existencia del
+adaptador no demuestra acceso al portal original ni valida sus licencias.
+Este ejemplo de una entrada de `XUPER_PROVIDERS_JSON` usa dominios ficticios.
+Conserva las otras entradas y agrega `authorization` solo en el servidor
+si el servicio requiere una cabecera de autorización.
+
+```json
+[
+  {
+    "id": "xuper_premium",
+    "name": "Catálogo autorizado",
+    "format": "xuper-http",
+    "authorized": true,
+    "baseUrl": "https://catalog.example/api/",
+    "streamHosts": ["video.example"]
+  }
+]
+```
+
+El identificador `xuper_premium` queda reservado para este formato. Un conector
+existente con otro identificador conserva sus favoritos. Cada operación usa GET
+bajo `baseUrl` y requiere JSON con `returnValue` igual a `true`.
+
+| Operación | Respuesta esperada |
+| --- | --- |
+| `home?root=movies` y `home?root=series` | `items` con `id`, `title` y tipo de contenido. Cada sección puede responder por separado. |
+| `search?value=texto` | `items` con el tipo de cada resultado, por ejemplo `movie` o `series`. |
+| `detail?contentId=ID` | `item` con el mismo ID, más `seasons` y `episodes` cuando correspondan. |
+| `resolve?contentId=ID` | `url` HTTPS directa de un host declarado, con formato compatible. Para un episodio se envía también `seriesContentId`. |
+
+La autorización de control nunca se envía al servidor de video. La caché de
+identificadores en el volumen existente permite recuperar favoritos tras un
+reinicio. Se separa por configuración y no almacena enlaces de reproducción.
+Para un archivo de metadatos usa `magis-metadata` con un ID diferente.
+
+### Otras fuentes
 
 La configuración actual `M3U_BASE_URL`, `M3U_USERNAME`, `M3U_PASSWORD` y
 `M3U_TYPE` se reutiliza sin modificarla. El módulo puede leer

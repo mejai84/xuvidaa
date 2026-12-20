@@ -89,3 +89,11 @@ test('legacy M3U download uses only the approved exact origin and pinned public 
   process.env.VIDAA_HTTP_VOD_ACK = 'no';
   assert.throws(() => validateUrl(raw, undefined, legacyVodOrigin));
 });
+
+test('401 and 403 identify an upstream access refusal without exposing response data', async () => {
+  for (const status of [401, 403]) {
+    await assert.rejects(fetchText('https://catalog.example/api', {
+      lookup: async () => [{ address: '8.8.8.8', family: 4 }], request: remote(status, 'private-response')
+    }), { message: 'PROVIDER_AUTH_FAILED' });
+  }
+});

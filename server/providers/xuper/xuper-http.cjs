@@ -83,12 +83,19 @@ class XuperHttpAdapter {
       const response = JSON.parse(body);
       if (response?.returnValue !== true) throw new Error('INVALID_PROVIDER_RESPONSE');
       return response;
-    } catch {
+    } catch (error) {
+      if (error?.message === 'PROVIDER_AUTH_FAILED') {
+        this.cache.clear();
+        this.status = 'auth_failed';
+        this.message = 'El proveedor rechazó el acceso. Revisa la autorización en el servidor.';
+        throw new Error('PROVIDER_AUTH_FAILED');
+      }
       throw new Error('PROVIDER_UNAVAILABLE');
     }
   }
 
   async cached(key, force, get) {
+    if (force) this.cache.delete(key);
     const cached = this.cache.get(key);
     if (!force && cached && this.now() - cached.at < TTL) return cached.data;
     if (this.pending.has(key)) return this.pending.get(key);
@@ -137,38 +144,53 @@ class XuperHttpAdapter {
     const root = query.section || 'home';
     const q = String(query.q || '').trim().slice(0, 120);
     const scopes = ['movies', 'series', 'anime', 'kids'].includes(root) ? [root] : ['movies', 'series'];
-    try {
-      const groups = q ? [await this.cached('q:' + q, force, () => this.list('search', { value: q }))] :
-        await Promise.all(scopes.map(section => this.cached('home:' + section, force, () => this.list('home', { root: section }))));
-      const catalog = { movies: [], series: [] };
-      const seen = new Set();
-      for (const group of groups) for (const raw of group) {
-        const type = raw?.type === 'teleplay' || raw?.type === 'series' || raw?.kind === 'serie' ? 'series' : 'movie';
-        const item = this.card(raw, type);
+    const requests = q ? [this.cached('q:' + q, force, () => this.list('search', { value: q }))] :
+      scopes.map(section => this.cached('home:' + section, force, () => this.list('home', { root: section })));
+    const groups = await Promise.allSettled(requests);
+    const catalog = { movies: [], series: [] };
+    const seen = new Set();
+    const missing = [];
+    const denied = groups.some(group => group.status === 'rejected' && group.reason?.message === 'PROVIDER_AUTH_FAILED');
+    for (const [index, group] of groups.entries()) {
+      if (group.status === 'rejected') {
+        missing.push(scopes[index] === 'series' ? 'series' : 'películas');
+        continue;
+      }
+      for (const raw of group.value) {
+        const kind = String(raw.type || raw.kind || '').toLowerCase();
+        const isSeries = ['teleplay', 'series', 'serie', 'tvshows'].includes(kind) ||
+          (!kind && (q ? root : scopes[index]) === 'series');
+        const item = this.card(raw, isSeries ? 'series' : 'movie');
         if (!item || seen.has(item.id)) continue;
         seen.add(item.id);
-        catalog[type === 'series' ? 'series' : 'movies'].push(item);
+        catalog[isSeries ? 'series' : 'movies'].push(item);
       }
-      this.locators.remember([...seen].map(id => this.known.get(id)));
-      this.status = 'connected';
-      this.message = '';
-      this.updatedAt = this.now();
-      return catalog;
-    } catch {
-      this.status = 'unavailable';
-      this.message = 'No se pudo consultar el catálogo autorizado.';
-      throw new Error('PROVIDER_UNAVAILABLE');
     }
+    if (missing.length === groups.length) {
+      this.status = denied ? 'auth_failed' : 'unavailable';
+      this.message = denied ? 'El proveedor rechazó el acceso. Revisa la autorización en el servidor.' :
+        'No se pudo consultar el catálogo. Verifica la conexión y el formato de la respuesta.';
+      throw new Error(denied ? 'PROVIDER_AUTH_FAILED' : 'PROVIDER_UNAVAILABLE');
+    }
+    this.locators.remember([...seen].map(id => this.known.get(id)));
+    this.status = missing.length ? 'partial' : 'connected';
+    this.message = missing.length ? 'No se pudo cargar la sección de ' + missing[0] +
+      (denied ? '. El proveedor rechazó el acceso.' : '. Inténtalo de nuevo.') : '';
+    this.updatedAt = this.now();
+    return catalog;
   }
 
   async list(route, params) {
     const response = await this.request(route, params);
     // Cache only the typed, whitelisted catalog fields. Control replies may
     // contain operational metadata which must never be returned as a card.
-    return records(response.items, 1000).filter(raw => raw && upstreamId(raw.id)).map(raw => ({
-      id: raw.id, title: raw.title || raw.name, type: raw.type, kind: raw.kind, year: raw.year, synopsis: raw.synopsis,
+    const rows = records(response.items, 1000);
+    const valid = rows.filter(raw => raw && upstreamId(raw.id) && this.text(raw.title || raw.name));
+    if (rows.length && !valid.length) throw new Error('INVALID_PROVIDER_RESPONSE');
+    return valid.map(raw => ({
+      id: raw.id, title: raw.title || raw.name, type: raw.type, kind: raw.kind, year: raw.year, synopsis: raw.synopsis || raw.description,
       category: raw.category, country: raw.country, genre: raw.genre, genres: raw.genres, duration: raw.duration,
-      poster: raw.poster, backdrop: raw.backdrop || raw.landscape
+      poster: raw.poster || raw.picture, backdrop: raw.backdrop || raw.landscape
     }));
   }
 
@@ -245,4 +267,3 @@ class XuperHttpAdapter {
 }
 
 module.exports = { XuperHttpAdapter };
-

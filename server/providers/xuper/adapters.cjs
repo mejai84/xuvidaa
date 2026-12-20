@@ -103,6 +103,7 @@ class M3uAdapter {
     this.nextAttemptAt = 0;
     this.lastResolveRefresh = 0;
     this.provider = options.provider || new M3uProvider({ cacheDir: config.cacheDir || false });
+    this.canReadSavedCatalog = !!this.provider.cacheFile;
     this.preferSharedCache = options.legacyVod === true && !!this.provider.cacheFile;
     this.coldLoad = null;
     // Explicit assignment avoids inheriting the default provider's environment
@@ -165,6 +166,11 @@ class M3uAdapter {
   }
 
   async load(force = false) {
+    if (!this.configured && !this.provider.inMemoryCatalog) {
+      const saved = this.provider.cacheFile && await this.provider.readDiskCache();
+      if (!saved) return { movies: [], series: [] };
+      this.provider.inMemoryCatalog = { ...saved, stale: true };
+    }
     const now = Date.now();
     if (!force && this.preferSharedCache && this.configured && this.lastResult &&
         (this.lastResult.stale || now - this.updatedAt >= this.provider.ttlMs)) {
@@ -332,44 +338,67 @@ function disabled(id, name, message) {
     message, secrets: [], streamHosts: [], async load() { return {}; }, async resolve() { return null; } };
 }
 
+function configuredProvider(config, baseCache, env, options) {
+  if (typeof config.id !== 'string' || !/^[a-z][a-z0-9_-]{0,47}$/.test(config.id) ||
+      typeof config.name !== 'string' || !config.name.trim() || config.name.length > 100 ||
+      !['m3u', 'xtream', 'json', 'magis-metadata', 'xuper-http'].includes(config.format) || config.authorized !== true ||
+      (config.id === 'xuper_premium' && config.format !== 'xuper-http')) throw new Error('INVALID_PROVIDERS');
+  for (const field of ['url', 'baseUrl', 'username', 'password', 'authorization']) {
+    const value = config[field];
+    if (value !== undefined && (typeof value !== 'string' || value.length > 8192 || /[\r\n]/.test(value))) throw new Error('INVALID_PROVIDERS');
+  }
+  if (config.url) validateUrl(config.url);
+  if (config.baseUrl) validateUrl(config.baseUrl);
+  const secrets = credentialsFor(config);
+  if (secrets.some(value => value.length >= 3 ? config.id.includes(value) || config.id.includes(encodeURIComponent(value)) : config.id === value)) {
+    throw new Error('INVALID_PROVIDERS');
+  }
+  if (config.format === 'xuper-http') {
+    return new XuperHttpAdapter(config, hostList(config.streamHosts), secrets,
+      { ...options, cacheDir: baseCache, locatorKey: env.MEDIA_TOKEN_SECRET });
+  }
+  if (['json', 'magis-metadata'].includes(config.format)) return new JsonAdapter(config, options);
+  return new M3uAdapter({ ...config, cacheDir: false }, options);
+}
+
 function createRegistry(env = process.env, options = {}) {
   const baseCache = env.M3U_CACHE_DIR === 'off' ? false : (env.M3U_CACHE_DIR || path.join(__dirname, '../..', '.cache'));
   const providers = [];
   try {
-    providers.push(new M3uAdapter({ id: 'existing_private_m3u', name: 'Proveedor M3U actual', format: env.M3U_BASE_URL ? 'xtream' : 'm3u',
-      url: env.M3U_URL || '', baseUrl: env.M3U_BASE_URL || '', username: env.M3U_USERNAME || '', password: env.M3U_PASSWORD || '',
-      type: env.M3U_TYPE || 'm3u_plus', cacheDir: baseCache, streamHosts: String(env.MEDIA_ALLOWED_HOSTS || '').split(',').map((value) => value.trim()).filter(Boolean) },
-    { ...options, legacyVod: true }));
+    providers.push(new M3uAdapter({ id: 'existing_private_m3u', name: 'Proveedor M3U actual', format: env.M3U_BASE_URL && !env.M3U_URL ? 'xtream' : 'm3u',
+      url: env.M3U_URL || '', baseUrl: env.M3U_URL ? '' : env.M3U_BASE_URL || '',
+      username: env.M3U_URL ? '' : env.M3U_USERNAME || '', password: env.M3U_URL ? '' : env.M3U_PASSWORD || '',
+      type: env.M3U_TYPE || 'm3u_plus', cacheDir: env.M3U_URL ? false : baseCache, streamHosts: String(env.MEDIA_ALLOWED_HOSTS || '').split(',').map((value) => value.trim()).filter(Boolean) },
+    { ...options, legacyVod: !env.M3U_URL }));
   } catch (_) {
     providers.push(disabled('existing_private_m3u', 'Proveedor M3U actual', 'Revisa los hosts multimedia configurados en el servidor.'));
   }
   if (env.XUPER_PROVIDERS_JSON) {
+    const rejected = [];
     try {
       if (Buffer.byteLength(env.XUPER_PROVIDERS_JSON) > 128 * 1024) throw new Error('INVALID_PROVIDERS');
       const configs = JSON.parse(env.XUPER_PROVIDERS_JSON);
       if (!Array.isArray(configs) || configs.length > 8) throw new Error('INVALID_PROVIDERS');
-      const ids = new Set(['existing_private_m3u', 'xuper_premium', 'provider_configuration', 'radio_browser', 'iptv_org', 'internet_archive', 'lamovie', 'youtube_music']);
-      const added = [];
-      for (const config of configs) {
-        if (!config || typeof config !== 'object' || !/^[a-z][a-z0-9_-]{0,47}$/.test(config.id || '') || ids.has(config.id) ||
-            typeof config.name !== 'string' || !config.name.trim() || config.name.length > 100 ||
-            !['m3u', 'xtream', 'json', 'magis-metadata', 'xuper-http'].includes(config.format) || config.authorized !== true) throw new Error('INVALID_PROVIDERS');
-        if (credentialsFor(config).some((value) => value.length >= 3 ? config.id.includes(value) || config.id.includes(encodeURIComponent(value)) : config.id === value)) throw new Error('INVALID_PROVIDERS');
-        ids.add(config.id);
-        for (const field of ['url', 'baseUrl', 'username', 'password', 'authorization']) if (config[field] !== undefined && (typeof config[field] !== 'string' || config[field].length > 8192 || /[\r\n]/.test(config[field]))) throw new Error('INVALID_PROVIDERS');
-        if (config.url) validateUrl(config.url);
-        if (config.baseUrl) validateUrl(config.baseUrl);
-        if (config.format === 'xuper-http') {
-          added.push(new XuperHttpAdapter(config, hostList(config.streamHosts), credentialsFor(config),
-            { ...options, cacheDir: baseCache, locatorKey: env.MEDIA_TOKEN_SECRET }));
-          continue;
+      const reserved = new Set(['all', 'existing_private_m3u', 'provider_configuration', 'radio_browser',
+        'iptv_org', 'internet_archive', 'lamovie', 'youtube_music']);
+      for (const [index, config] of configs.entries()) {
+        try {
+          // An ambiguous ID cannot safely identify either source in watch history.
+          if (!config || reserved.has(config.id) || configs.some((other, i) => i !== index && other?.id === config.id)) {
+            throw new Error('INVALID_PROVIDER_ID');
+          }
+          providers.push(configuredProvider(config, baseCache, env, options));
+        } catch (_) {
+          rejected.push(index + 1);
         }
-        added.push(['json', 'magis-metadata'].includes(config.format)
-          ? new JsonAdapter(config, options) : new M3uAdapter({ ...config, cacheDir: false }, options));
       }
-      providers.push(...added);
     } catch (_) {
-      providers.push(disabled('provider_configuration', 'Configuración de proveedores', 'Revisa XUPER_PROVIDERS_JSON: identificadores únicos, HTTPS y authorized: true son obligatorios.'));
+      rejected.push('JSON');
+    }
+    if (rejected.length) {
+      providers.push({ ...disabled('provider_configuration', 'Configuración de proveedores',
+        'Revisa XUPER_PROVIDERS_JSON (' + rejected.join(', ') + '). Cada fuente requiere un identificador único, HTTPS y autorización.'),
+        status: 'invalid_config' });
     }
   }
   providers.push(new RadioBrowserAdapter(env, options));
@@ -384,7 +413,11 @@ function createRegistry(env = process.env, options = {}) {
   }
   try { providers.push(new IptvOrgAdapter(env, options)); }
   catch (_) { providers.push(disabled('iptv_org', 'IPTV-org · TVVIDAA', 'Revisa el país y el idioma del proveedor existente de TVVIDAA.')); }
-  providers.push(disabled('xuper_premium', 'Magis / Xuper · Portal original', 'Pendiente de API y autenticación autorizadas. No se importan claves, sesiones ni identidades del portable.'));
+  if (!providers.some(provider => provider.format === 'xuper-http')) {
+    providers.push({ ...disabled('xuper_premium', 'Magis / Xuper',
+      'No hay una API de Xuper configurada. Las películas y series de otras fuentes se muestran por separado.'),
+      status: 'not_configured' });
+  }
   if (env.XUPER_ENABLE_LAMOVIE === 'true') {
     providers.push(new LaMovieAdapter({ id: 'lamovie', baseUrl: 'https://lamoviebot.tvymas.workers.dev' },
       { ...options, cacheDir: baseCache, mediaTokenSecret: env.MEDIA_TOKEN_SECRET }));
@@ -396,7 +429,7 @@ function createRegistry(env = process.env, options = {}) {
   for (const provider of providers) {
     if (provider.id === 'iptv_org') { provider.origin = 'tvvidaa'; provider.role = 'supplementary'; }
     else if (provider.id === 'internet_archive') { provider.origin = 'desktop'; provider.role = 'legacy'; }
-    else if (['radio_browser', 'xuper_premium', 'lamovie', 'youtube_music'].includes(provider.id)) { provider.origin = 'desktop'; provider.role = 'original'; }
+    else if (provider.format !== 'xuper-http' && ['radio_browser', 'xuper_premium', 'lamovie', 'youtube_music'].includes(provider.id)) { provider.origin = 'desktop'; provider.role = 'original'; }
     else if (provider.id === 'existing_private_m3u') { provider.origin = 'existing_configuration'; provider.role = 'user_configured'; }
     else { provider.origin = 'server_configuration'; provider.role = 'custom'; }
   }

@@ -104,6 +104,9 @@
   function loadSection(section, reset) {
     if (!TITLES[section]) section = 'home';
     closePlayer(); closeDetail(); stopHero(); stopCatalog(); state.section = section; state.seq++; if (reset !== false) { state.q = ''; state.category = ''; state.country = ''; state.page = 1; }
+    if (state.provider !== 'all' && !state.providers.some(function (p) {
+      return p.id === state.provider && availableForSection(p);
+    })) state.provider = 'all';
     mountNav(); clear(view); announce(''); window.scrollTo(0, 0); document.title = TITLES[section] + ' · TVVIDAA';
     if (section === 'settings' || section === 'providers') { renderSettings(section === 'providers'); focusFirst(); return; }
     if (section === 'favorites' || section === 'history' || section === 'lists') { renderLibrary(); focusFirst(); return; }
@@ -142,9 +145,18 @@
     else shelf(parent, items.length >= 10 ? '10 para empezar' : 'Para empezar', items.slice(0, 10));
   }
   function homeShortcuts(parent) { var links = node('div', 'home-shortcuts'); links.setAttribute('aria-label', 'Explorar TVVIDAA'); [['movies', 'Ver películas', 'film'], ['series', 'Explorar series', 'series'], ['live', 'Ver TV en vivo', 'tv'], ['videoteca', 'Abrir videoteca', 'folder']].forEach(function (entry) { var link = node('a', 'section-shortcut'); link.href = '#' + entry[0]; link.appendChild(icon(entry[2])); link.appendChild(node('span', '', entry[1])); link.appendChild(icon('right')); links.appendChild(link); }); parent.appendChild(links); }
+  function availableForSection(provider) {
+    if (!provider.configured) return false;
+    var sections = provider.sections || [];
+    if (state.section === 'home' || !sections.length) return true;
+    if (['kids', 'anime', 'videoteca'].indexOf(state.section) >= 0) {
+      return sections.indexOf('movies') >= 0 || sections.indexOf('series') >= 0;
+    }
+    return sections.indexOf(state.section) >= 0;
+  }
   function renderFilters(parent, categories, countries) {
     var form = node('form', 'filters'); var input = node('input'); input.type = 'search'; input.id = 'catalog-search'; input.placeholder = 'Título, canal o emisora'; input.maxLength = 120; input.value = state.q; form.appendChild(field('Buscar en el catálogo', input, 'search-field'));
-    var providers = node('select'); providers.id = 'catalog-provider'; option(providers, 'Todos los proveedores', 'all'); state.providers.filter(function (p) { return p.configured; }).forEach(function (p) { option(providers, p.name, p.id); }); providers.value = state.provider; form.appendChild(field('Proveedor', providers));
+    var providers = node('select'); providers.id = 'catalog-provider'; option(providers, 'Todos los proveedores', 'all'); state.providers.filter(availableForSection).forEach(function (p) { option(providers, p.name, p.id); }); providers.value = state.provider; form.appendChild(field('Proveedor', providers));
     var country;
     if ((state.section === 'radio' || state.section === 'live') && countries && countries.length) { country = node('select'); country.id = 'catalog-country'; option(country, 'Todos los países', ''); countries.forEach(function (c) { var value = typeof c === 'string' ? c : c.id || c.code || c.name; option(country, typeof c === 'string' ? c : c.name || value, value); }); country.value = state.country; form.appendChild(field('País', country)); }
     var submit = node('button', 'button primary', 'Buscar'); submit.type = 'submit'; form.appendChild(submit);
@@ -214,7 +226,54 @@
   }
   function renderSettings(providersOnly) {
     clear(view); view.appendChild(heading(providersOnly ? 'Mis proveedores IPTV' : 'Configuración', providersOnly ? 'Conexiones y catálogos autorizados.' : 'Personaliza la experiencia de este navegador.'));
-    var list = node('div', 'provider-list'); state.providers.forEach(function (provider) { var row = node('article', 'provider-row'); var info = node('div'); info.appendChild(node('h3', '', text(provider.name, 100))); var labels = { configured: 'Configurado', ready: 'Disponible', available: 'Disponible', disabled: 'Desactivado', unconfigured: 'Sin configurar', pending_verification: 'Pendiente de verificación', unavailable: 'No disponible', stale: 'Catálogo guardado', error: 'Conexión no disponible' }; info.appendChild(node('span', 'provider-state', labels[provider.status] || (provider.configured ? 'Configurado' : 'Sin configurar'))); info.appendChild(node('p', '', text(provider.message || (provider.configured ? 'Valida la conexión actualizando el catálogo.' : 'Requiere configuración autorizada en el servidor.'), 600))); if (provider.format) info.appendChild(node('p', '', 'Formato: ' + text(provider.format, 50))); row.appendChild(info); if (provider.configured) row.appendChild(button('Validar y actualizar', function (event) { var b = event.currentTarget; b.disabled = true; b.textContent = 'Validando…'; api('refresh', { providerId: provider.id }, 'POST').then(function (result) { announce(result.message || result.warning || 'Catálogo actualizado.'); return api('providers'); }).then(function (data) { state.providers = data.providers || state.providers; renderSettings(providersOnly); }).catch(function (error) { announce(error.message); b.disabled = false; b.textContent = 'Validar y actualizar'; }); }, '', 'refresh')); list.appendChild(row); }); view.appendChild(list);
+    var labels = {
+      configured: 'Por comprobar', connected: 'Conectado', ready: 'Disponible', available: 'Disponible',
+      disabled: 'Desactivado', unconfigured: 'Sin configurar', not_configured: 'Sin configurar',
+      invalid_config: 'Configuración incompleta', auth_failed: 'Acceso rechazado', partial: 'Catálogo parcial',
+      pending_verification: 'Pendiente de verificación', unavailable: 'No disponible',
+      stale: 'Catálogo guardado', error: 'Conexión no disponible', official_link: 'Sitio oficial'
+    };
+    var list = node('div', 'provider-list');
+    state.providers.forEach(function (provider) {
+      var row = node('article', 'provider-row');
+      var info = node('div');
+      info.appendChild(node('h3', '', text(provider.name, 100)));
+      var badge = node('span', 'provider-state');
+      var message = node('p');
+      function updateInfo(current) {
+        badge.textContent = labels[current.status] || (current.configured ? 'Configurado' : 'Sin configurar');
+        message.textContent = text(current.message || (current.status === 'connected' ?
+          'El proveedor respondió correctamente.' : 'Puedes comprobar la conexión actualizando el catálogo.'), 600);
+      }
+      updateInfo(provider);
+      info.appendChild(badge);
+      info.appendChild(message);
+      if (provider.format && provider.format !== 'unverified') info.appendChild(node('p', '', 'Formato: ' + text(provider.format, 50)));
+      row.appendChild(info);
+      if (provider.configured) row.appendChild(button('Validar y actualizar', function (event) {
+        var b = event.currentTarget;
+        var seq = state.seq;
+        b.disabled = true;
+        b.textContent = 'Validando…';
+        api('refresh', { providerId: provider.id }, 'POST').then(function (result) {
+          if (seq !== state.seq) return;
+          state.providers = result.providers || state.providers;
+          updateInfo(result.provider || provider);
+          announce(result.warning || result.message || 'Catálogo actualizado.');
+        }).catch(function (error) {
+          if (seq !== state.seq) return;
+          announce(error.message);
+          if (error.code === 'PROVIDER_AUTH_FAILED' || error.code === 'PROVIDER_UNAVAILABLE') {
+            provider = state.providers.filter(function (p) { return p.id === provider.id; })[0] || provider;
+            provider.status = error.code === 'PROVIDER_AUTH_FAILED' ? 'auth_failed' : 'unavailable';
+            provider.message = error.message;
+            updateInfo(provider);
+          }
+        }).then(function () { b.disabled = false; b.textContent = 'Validar y actualizar'; });
+      }, '', 'refresh'));
+      list.appendChild(row);
+    });
+    view.appendChild(list);
     var help = node('div', 'notice'); help.appendChild(node('p', '', 'El administrador puede conectar listas y bibliotecas autorizadas. Sus claves y direcciones privadas se mantienen en el servidor.')); help.appendChild(node('p', '', 'La disponibilidad de cada título depende del proveedor y de su autorización de acceso.')); view.appendChild(help);
     if (providersOnly) return;
     var shortcuts = node('div', 'actions'); shortcuts.appendChild(button('Mis listas', function () { navigate('lists'); }, '', 'folder')); shortcuts.appendChild(button('Favoritos', function () { navigate('favorites'); }, '', 'heart')); view.appendChild(shortcuts);

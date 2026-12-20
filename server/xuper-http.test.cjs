@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createServer } = require('./http-server.cjs');
 
-async function fixture(t, authenticated = true) {
+async function fixture(t, authenticated = true, handler) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xuvidaa-premium-'));
   const premiumRoot = path.join(root, 'premium');
   await fs.mkdir(premiumRoot);
@@ -24,6 +24,7 @@ async function fixture(t, authenticated = true) {
     apiHandler(req, res) { res.json({ existing: true }); },
     mediaHandler(req, res) { res.end('media'); },
     xuperHandler(req, res) {
+      if (handler) return handler(req, res);
       calls.push({ action: req.query.action, body: req.body });
       res.json({ returnValue: true, action: req.query.action });
     }
@@ -99,4 +100,32 @@ test('premium module follows the explicit passwordless mode of the existing serv
   const f = await fixture(t, false);
   assert.equal((await f.request('/api/xuper/bootstrap')).status, 200);
   assert.equal((await f.request('/xuper/')).status, 200);
+});
+
+test('signed HTTP session can browse and refresh the authorized VOD API without exposing its credentials', async t => {
+  const { createXuperApi } = require('./api/xuper/index.cjs');
+  const env = { M3U_CACHE_DIR: 'off', XUPER_PROVIDERS_JSON: JSON.stringify([{
+    id: 'xuper_premium', name: 'VOD', format: 'xuper-http', baseUrl: 'https://catalog.example/api/',
+    streamHosts: ['video.example'], authorized: true, authorization: 'Bearer example-only-secret'
+  }]) };
+  let rejected = false;
+  const handler = createXuperApi({ env, fetchText: async raw => {
+    if (rejected) throw new Error('PROVIDER_AUTH_FAILED');
+    const root = new URL(raw).searchParams.get('root');
+    return JSON.stringify({ returnValue: true, items: [{ id: root, title: root + ' example-only-secret' }] });
+  } });
+  const { request, headers } = await fixture(t, true, handler);
+  const route = '/api/xuper/catalog?section=videoteca';
+  assert.equal((await request(route)).status, 401);
+  const result = await request(route, { headers });
+  assert.equal(result.status, 200);
+  assert.deepEqual(JSON.parse(result.body).items.map(item => item.type), ['movie', 'series']);
+  assert.doesNotMatch(result.body, /example-only-secret|catalog\.example|video\.example/);
+  rejected = true;
+  const failed = await request('/api/xuper/refresh', {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: '{"providerId":"xuper_premium"}'
+  });
+  assert.equal(failed.status, 503);
+  assert.equal(JSON.parse(failed.body).errorCode, 'PROVIDER_AUTH_FAILED');
+  assert.equal(JSON.parse((await request('/api/session', { headers })).body).authenticated, true);
 });
