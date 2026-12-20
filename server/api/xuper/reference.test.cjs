@@ -47,7 +47,7 @@ test('the reference importer pins its source, coalesces failures and never execu
     assert.deepEqual(options.allowedHosts, ['raw.githubusercontent.com']);
     assert.equal(options.headers, undefined);
     return bad;
-  }, () => time);
+  }, () => time, async () => null);
   await Promise.all([assert.rejects(load(), /REFERENCE_UNAVAILABLE/), assert.rejects(load(), /REFERENCE_UNAVAILABLE/)]);
   const app = createXuperApi({ providers: [], reference: load });
   const failed = await request(app, 'reference', { url: 'https://different.example' });
@@ -57,6 +57,22 @@ test('the reference importer pins its source, coalesces failures and never execu
   time += 30001;
   await assert.rejects(load(), /REFERENCE_UNAVAILABLE/);
   assert.equal(calls, 2);
+});
+
+test('a damaged private index is rejected without falling back to an external request', async () => {
+  let reads = 0, external = 0;
+  const load = createReference(async () => { external++; }, Date.now, async () => {
+    reads++;
+    return Buffer.from(JSON.stringify({ ...cleanIndex(fixture), privateData: 'do not serve' }));
+  });
+  const app = createXuperApi({ providers: [], reference: load });
+  const responses = await Promise.all([request(app, 'reference'), request(app, 'reference')]);
+  for (const result of responses) {
+    assert.equal(result.code, 503);
+    assert.doesNotMatch(JSON.stringify(result.body), /do not serve|INVALID_SNAPSHOT/);
+  }
+  assert.equal(reads, 1);
+  assert.equal(external, 0);
 });
 
 test('search understands punctuation, accents, word order and year and ranks exact titles first', async () => {
