@@ -40,6 +40,29 @@ Para investigar el catálogo de Magis/Xuper, sin presumir acceso al servicio, se
 
 El nuevo formato `magis-metadata` es un adaptador para un JSON HTTPS **exportado con autorización** que conserve la estructura de datos del port comunitario. Permite mostrar películas, series y episodios, sin extraer credenciales, iniciar sesión en Magis ni resolver streams. La interfaz indica «Solo catálogo» cuando no existe reproducción. Se configura con `authorized: true` en `XUPER_PROVIDERS_JSON`; ver [investigación REA](rea-magis-vod.md). **No equivale a tener acceso a películas premium de Magis.**
 
+## Catálogo Xuper de consulta
+
+En **Xuper** (`/xuper/#xuper`) se pueden consultar 610 fichas del 27 de octubre
+de 2026. Hay 296 películas, 304 fichas de series y 10 avances. En **IPTV →
+Mis proveedores**, la fila de Xuper sin conexión configurada ofrece el botón
+**Abrir catálogo Xuper**. El estado pendiente se refiere a la conexión con el
+servicio. La colección está fechada y no recibe las novedades de ese servicio.
+
+La búsqueda admite palabras en otro orden y sin tildes. Se puede filtrar por
+tipo y género. Al abrir una ficha de película o serie, **Buscar en mis
+proveedores** consulta por título las fuentes configuradas. Se muestra la
+procedencia de cada posible coincidencia para elegirla antes de reproducir.
+Las temporadas, los episodios y el permiso de reproducción dependen del
+proveedor elegido. Las fichas de referencia no incluyen videos ni episodios.
+
+La ruta de sesión `GET /api/xuper/reference` descarga al primer uso el
+[índice público de webOS](https://github.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/blob/70888e3eebe2cb3c2a4522b61378b5dea8d47e6f/webos/fidelity/data/portal.js)
+por HTTPS desde `raw.githubusercontent.com`. El servidor comprueba la huella
+SHA-256 de esa revisión, interpreta los datos sin ejecutar el archivo y conserva
+las fichas en memoria hasta reiniciar. No reenvía credenciales al descargar
+el índice. Si falla la descarga o la verificación se puede reintentar tras
+30 segundos. Las demás secciones siguen funcionando por separado.
+
 ## Proveedores incluidos
 
 - **Radio Browser:** mismo directorio publico del desktop; busca por pais y texto, guarda favoritos por UUID y reproduce la URL que entrega el proveedor.

@@ -185,6 +185,7 @@ class XuperHttpAdapter {
       scopes.map(section => this.cached('home:' + section, force, () => this.list('home', { root: section })));
     const groups = await Promise.allSettled(requests);
     const catalog = { movies: [], series: [] };
+    if (q) catalog.searchApplied = true;
     const seen = new Map();
     const missing = [];
     const denied = groups.some(group => group.status === 'rejected' && group.reason?.message === 'PROVIDER_AUTH_FAILED');

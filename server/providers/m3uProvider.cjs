@@ -29,7 +29,21 @@ function cleanCategory(group) {
 }
 
 function parseExtInfLine(infLine) {
-  const commaIdx = infLine.indexOf(',');
+  // A title, group or logo attribute can contain commas. Only a comma
+  // outside quoted values starts the display title of an EXTINF record.
+  let commaIdx = -1, quote = '';
+  for (let i = 0; i < infLine.length; i++) {
+    const ch = infLine[i];
+    if (quote) {
+      if (ch === '\\') i++;
+      else if (ch === quote) quote = '';
+    } else if ((ch === '"' || ch === "'") && infLine[i - 1] === '=') {
+      quote = ch;
+    } else if (ch === ',') {
+      commaIdx = i;
+      break;
+    }
+  }
   let meta = '';
   let title = '';
   if (commaIdx !== -1) {

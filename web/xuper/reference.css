@@ -1,0 +1,73 @@
+/* Shared with the offline catalog. Scoped so the classic VIDAA view stays intact. */
+.ref-app{--ref-blue:#a2c0ff;--ref-line:#2a3954;--ref-text:#eff4ff;--ref-muted:#b1bfd8;color:var(--ref-text);padding-bottom:36px}
+.ref-app [hidden]{display:none!important}
+.ref-app *{box-sizing:border-box}
+.ref-app button,.ref-app select,.ref-app input{font:inherit;color:inherit;min-height:46px;max-width:100%;border:1px solid var(--ref-line);border-radius:12px;background:#131f34;padding:11px 16px}
+.ref-app button,.ref-app select{cursor:pointer}
+.ref-app button:hover{border-color:#7195d2}
+.ref-app button:focus,.ref-app select:focus,.ref-app input:focus,#episode-picker button:focus{outline:3px solid #bad5ff;outline-offset:3px}
+.ref-intro{margin:0 0 25px}
+.ref-intro h1{font-size:clamp(27px,3.2vw,46px);line-height:1.1;letter-spacing:-.035em;font-weight:750;margin:0 0 10px}
+.ref-intro p,.ref-app .ref-status,.ref-caption{color:var(--ref-muted);font-size:15px;line-height:1.5;margin:0}
+.ref-search{display:grid;grid-template-columns:minmax(160px,1fr) auto auto;gap:12px;margin-bottom:20px}
+.ref-search input{width:100%;padding-left:18px;background:#0c1526}
+.ref-search input::placeholder{color:#95a7c6}
+.ref-search .ref-clear{background:none}
+.ref-tabs{display:flex;flex-wrap:wrap;gap:8px;padding:2px 0}
+.ref-tabs button{border-radius:24px;min-height:42px;padding:8px 16px;border-color:transparent;background:#172237;font-weight:600}
+.ref-tabs button span{font-size:.82em;margin-left:9px;font-weight:500;color:#b9caf0}
+.ref-tabs button[aria-pressed="true"]{background:#9cbfff;color:#071325}
+.ref-tabs button[aria-pressed="true"] span{color:#152d55}
+.ref-app .ref-status{margin:18px 0 10px;font-size:14px}
+.ref-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(242px,1fr));gap:15px}
+.ref-color-0{--tone:#9bb8ff;--haze:#254482}
+.ref-color-1{--tone:#cbb6ff;--haze:#49357b}
+.ref-color-2{--tone:#90e0dc;--haze:#124c5b}
+.ref-color-3{--tone:#ffc1ba;--haze:#663346}
+.ref-color-4{--tone:#a3d9ff;--haze:#16507b}
+.ref-color-5{--tone:#ebbef9;--haze:#5a366a}
+.ref-app .ref-card{position:relative;isolation:isolate;text-align:left;overflow:hidden;display:flex;align-items:stretch;flex-direction:column;justify-content:space-between;gap:18px;min-width:0;padding:18px 19px;min-height:170px;background:linear-gradient(37deg,#101a2b 15%,#17253d 61%,var(--haze));border-radius:15px}
+.ref-card:before{content:"";position:absolute;z-index:-1;top:-125px;right:-72px;width:240px;height:240px;border-radius:50%;border:1px solid var(--tone);box-shadow:0 0 0 13px var(--haze),0 0 0 14px var(--tone),0 0 0 28px var(--haze),0 0 0 29px var(--tone),0 0 0 44px var(--haze),0 0 0 45px var(--tone);opacity:.11}
+.ref-card:nth-child(3n):before{top:-190px;right:-22px}
+.ref-card:nth-child(4n+2):before{border-radius:30%;transform:rotate(-26deg)}
+.ref-card-top,.ref-panel-head,.ref-choice{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.ref-kind{color:var(--tone);font-weight:700;letter-spacing:.09em;font-size:11px;text-transform:uppercase}
+.ref-rating{font-variant-numeric:tabular-nums;color:#f2dda9;font-size:13px}
+.ref-card strong{display:block;line-height:1.23;letter-spacing:-.02em;overflow-wrap:anywhere;font-size:20px}
+.ref-genre{font-size:13px;color:#c0cfe7;line-height:1.35}
+.ref-app .ref-more{margin:24px auto 0;display:block;min-width:200px}
+.ref-overlay{position:fixed;z-index:80;inset:0;display:flex;align-items:center;justify-content:center;padding:22px;background:#020611da}
+.ref-panel{width:min(650px,100%);max-height:88vh;overflow:auto;background:linear-gradient(158deg,var(--haze),#111d30 47%);border:1px solid #405475;border-radius:20px;padding:clamp(20px,3.5vw,40px);box-shadow:0 30px 95px #0009}
+.ref-panel h2{font-size:clamp(24px,3vw,36px);margin:14px 0;line-height:1.16;letter-spacing:-.025em;overflow-wrap:anywhere}
+.ref-meta{color:var(--tone);font-weight:600;font-size:15px;margin:0 0 18px}
+.ref-panel .ref-body{font-size:17px;color:#e2e9f5;line-height:1.65;overflow-wrap:anywhere}
+.ref-panel .ref-caption{font-size:13px;border-top:1px solid #ffffff27;padding-top:16px;margin-top:20px}
+.ref-panel .ref-primary{display:block;width:100%;font-weight:700;margin-top:20px;background:#9cbfff;color:#071325}
+.ref-matches:not(:empty){margin-top:18px;display:grid;gap:10px;font-size:15px}
+.ref-matches .ref-choice{text-align:left;width:100%;background:#1a2e4a}
+.ref-choice span{font-size:13px;color:#b8d5ff}
+body:has(.ref-overlay:not([hidden])){overflow:hidden}
+.episode-picker{position:fixed;z-index:3;left:50%;top:50%;transform:translate(-50%,-50%);width:min(870px,94vw);max-height:80vh;overflow:auto;padding:24px;background:var(--panel);border:1px solid var(--line);box-shadow:0 0 0 100vmax #000a,0 18px 70px #000c;border-radius:16px}
+.episode-picker-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}
+.episode-picker-heading h3{margin:0;font-size:23px}
+.episode-picker>label{display:flex;align-items:center;gap:12px;margin-bottom:20px}
+.episode-picker>label select{width:min(350px,65vw)}
+.player-episode-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(222px,1fr));gap:10px}
+.player-episode-list .button{width:100%;min-height:60px;justify-content:flex-start;text-align:left;white-space:normal}
+.player-episode-list .button[aria-current="true"]{border-color:var(--accent);color:var(--accent)}
+.player-overlay:not(.audio-mode) video{height:auto;flex:1 1 auto;min-height:155px;max-height:calc(100vh - 180px)}
+.player-overlay .player-controls{margin-top:12px;gap:9px}
+.player-overlay .player-controls button{font-size:14px;min-height:42px;padding:9px 13px}
+@media(max-width:700px){
+ .ref-intro{margin-bottom:18px}.ref-intro p{font-size:14px}
+ .ref-search{grid-template-columns:minmax(0,1fr) auto;gap:9px;margin-bottom:14px}
+ .ref-search input{grid-column:1/-1}.ref-search select{width:100%;font-size:14px}
+ .ref-tabs{gap:7px;display:grid;grid-template-columns:1fr 1fr}
+ .ref-tabs button{font-size:14px;min-height:40px;padding:8px 10px}
+ .ref-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ .ref-app .ref-card{min-height:154px;padding:14px 12px;gap:14px}
+ .ref-card strong{font-size:16px}.ref-kind{font-size:10px}.ref-rating,.ref-genre{font-size:11px}
+ .ref-overlay{padding:12px}.ref-panel .ref-body{font-size:16px}
+ .ref-matches .ref-choice,.episode-picker>label{flex-direction:column;align-items:stretch}
+ .episode-picker{max-height:88vh;padding:16px}.episode-picker-heading h3{font-size:18px}.player-episode-list{grid-template-columns:1fr}
+}
